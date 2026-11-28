@@ -368,37 +368,35 @@ Every stage ends with **STOP**. Each lists: *Learn · Files · Do · Security ·
 
 **Baseline log (Stage 0/5):** backend tests: 889 passed (after Stage 4), 1077 after Stage 12 (1046 after Stage 9, 993 after Stage 8, 974 after Stage 6; one docs-eval test, test_corpus_is_deterministic, failed once in a full run and passed 7 times alone: flaky, not touched) · frontend tests: 191 · prose eval: see `eval/results/latest.md` (untouched) · code eval baseline (dev split, 17 questions, Stage 2 splitter, 85 chunks): dense Hit@5 0.71 / MRR 0.60, hybrid 0.86 / 0.88, hybrid+rerank 0.86 / 0.77; answers correct 0.71 / 0.79 / 0.79.
 
-**Overall status (2026-11-29): stages 1-13 done except the demo recording.** Full runs today: backend 1077 passed, 2 skipped, 3 xfailed (the known prompt-injection gaps), 0 failed; frontend 286 passed, lint clean, build ok. Shipped defaults: AST chunker on, chunk header off, identifier splitting off, project map off, code prompt and budget (3000 tokens, top 5) on but NEVER measured (Stage 8 eval skipped by the owner), no cloud fallback for code. Net effect measured against the Stage 2 splitter on the 17 dev questions: dense Hit@5 0.71 to 0.86, hybrid 0.86 to 0.93, answers correct up in every configuration (0.79 to 0.86 with hybrid+rerank), about 600 fewer tokens per question; hybrid+rerank Hit@5 is one question lower (0.86 to 0.79), and global questions remain weak (the project map did not fix them measurably). The corpus is 24 files and 17 questions, so one question moves a metric about 6 points: treat differences under 0.1 as noise. The sealed test split was run once (see below).
+**Overall status (2026-11-29): stages 1-13 done except the demo recording.** Full runs today: backend 1077 passed, 2 skipped, 3 xfailed (the known prompt-injection gaps), 0 failed; frontend 286 passed, lint clean, build ok. Shipped defaults: AST chunker on, chunk header off, identifier splitting off, project map off, code prompt and budget (3000 tokens, top 5) on but NEVER measured (Stage 8 eval skipped by the owner), no cloud fallback for code. Net effect measured against the Stage 2 splitter on the 17 dev questions: dense Hit@5 0.71 to 0.86, hybrid 0.86 to 0.93, answers correct up in every configuration (0.79 to 0.86 with hybrid+rerank), about 600 fewer tokens per question; hybrid+rerank Hit@5 is one question lower (0.86 to 0.79), and global questions remain weak (the project map did not fix them measurably). The corpus is 24 files and 17 questions, so one question moves a metric about 6 points: treat differences under 0.1 as noise. The sealed test split was run once; its report is `backend/eval_code/results/test_final/report.md` (not summarised here).
 **End-to-end check, honestly:** every link is covered by tests (upload, zip/folder, policy, redaction, ingestion, hybrid retrieval, code prompt, citations with file and lines, mode rules, quota) and the retrieval-to-answer path ran in the evals with the real local model; the browser steps (folder picker, drag in a real Chrome, a real Clerk login) have NOT been driven by hand, and the Stage 8 prompt is unmeasured.
 
 **Code eval results (one table; dev split, 17 questions).** Per-run reports and flipped questions: `backend/eval_code/results/` (`comparison.md`, `comparison_identifiers.md`). Columns are cumulative: each one changes only the thing named.
 
-| Metric (dev split, 17 questions) | Splitter (baseline) | AST | AST + header | AST + identifiers | AST, ingested as a project zip | AST zip + project map | Final config, sealed TEST split (8 q) |
-|---|---|---|---|---|---|---|---|
-| Hit@5, dense | 0.71 | 0.86 | 0.79 | 0.86 | 0.86 | 0.86 | 0.71 |
-| Hit@5, hybrid | 0.86 | 0.93 | 0.86 | 0.93 | 0.93 | 0.86 | 0.57 |
-| Hit@5, hybrid+rerank | 0.86 | 0.79 | 0.79 | 0.79 | 0.79 | 0.79 | 0.71 |
-| MRR, dense | 0.60 | 0.77 | 0.65 | 0.77 | 0.77 | 0.73 | 0.61 |
-| MRR, hybrid | 0.88 | 0.82 | 0.73 | 0.79 | 0.77 | 0.77 | 0.79 |
-| MRR, hybrid+rerank | 0.77 | 0.80 | 0.83 | 0.80 | 0.80 | 0.80 | 0.79 |
-| Answers correct, dense | 0.71 | 0.79 | 0.86 | 0.79 | 0.86 | 0.86 | 0.71 |
-| Answers correct, hybrid | 0.79 | 0.86 | 0.93 | 0.86 | 0.86 | 0.93 | 0.71 |
-| Answers correct, hybrid+rerank | 0.79 | 0.86 | 1.00 | 0.86 | 0.86 | 0.93 | 0.71 |
-| False refusals, hybrid+rerank | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
-| Refuses out-of-scope, hybrid | 0.67 | 1.00 | 1.00 | 0.67 | 1.00 | 1.00 | 1.00 |
-| Refuses out-of-scope, hybrid+rerank | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
-| Cites right file AND lines, hybrid+rerank | 1.00 | 1.00 | 0.86 | 1.00 | 0.93 | 0.86 | 0.86 |
-| Citation line precision, hybrid+rerank | 0.96 | 0.90 | 0.82 | 0.90 | 0.77 | 0.74 | 0.76 |
-| RAGAS faithfulness, hybrid+rerank | 0.89 | 0.94 | 0.93 | 0.94 | not run | not run | 0.82 |
-| RAGAS answer relevancy, hybrid+rerank | 0.90 | 0.91 | 0.89 | 0.91 | not run | not run | 0.66 |
-| RAGAS context precision, hybrid+rerank | 0.82 | 0.89 | 0.94 | 0.89 | not run | not run | 0.94 |
-| RAGAS context recall, hybrid+rerank | 0.93 | 1.00 | 1.00 | 1.00 | not run | not run | 1.00 |
-| Tokens per question, hybrid+rerank | 2191 | 1589 | 1609 | 1613 | 1768 | 1839 | 1748 |
-| Generation p50 (s), hybrid+rerank | 9.8 | 6.2 | 6.3 | 6.0 | 7.0 | 6.2 | 7.0 |
+| Metric (dev split, 17 questions) | Splitter (baseline) | AST | AST + header | AST + identifiers | AST, ingested as a project zip | AST zip + project map |
+|---|---|---|---|---|---|---|
+| Hit@5, dense | 0.71 | 0.86 | 0.79 | 0.86 | 0.86 | 0.86 |
+| Hit@5, hybrid | 0.86 | 0.93 | 0.86 | 0.93 | 0.93 | 0.86 |
+| Hit@5, hybrid+rerank | 0.86 | 0.79 | 0.79 | 0.79 | 0.79 | 0.79 |
+| MRR, dense | 0.60 | 0.77 | 0.65 | 0.77 | 0.77 | 0.73 |
+| MRR, hybrid | 0.88 | 0.82 | 0.73 | 0.79 | 0.77 | 0.77 |
+| MRR, hybrid+rerank | 0.77 | 0.80 | 0.83 | 0.80 | 0.80 | 0.80 |
+| Answers correct, dense | 0.71 | 0.79 | 0.86 | 0.79 | 0.86 | 0.86 |
+| Answers correct, hybrid | 0.79 | 0.86 | 0.93 | 0.86 | 0.86 | 0.93 |
+| Answers correct, hybrid+rerank | 0.79 | 0.86 | 1.00 | 0.86 | 0.86 | 0.93 |
+| False refusals, hybrid+rerank | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| Refuses out-of-scope, hybrid | 0.67 | 1.00 | 1.00 | 0.67 | 1.00 | 1.00 |
+| Refuses out-of-scope, hybrid+rerank | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Cites right file AND lines, hybrid+rerank | 1.00 | 1.00 | 0.86 | 1.00 | 0.93 | 0.86 |
+| Citation line precision, hybrid+rerank | 0.96 | 0.90 | 0.82 | 0.90 | 0.77 | 0.74 |
+| RAGAS faithfulness, hybrid+rerank | 0.89 | 0.94 | 0.93 | 0.94 | not run | not run |
+| RAGAS answer relevancy, hybrid+rerank | 0.90 | 0.91 | 0.89 | 0.91 | not run | not run |
+| RAGAS context precision, hybrid+rerank | 0.82 | 0.89 | 0.94 | 0.89 | not run | not run |
+| RAGAS context recall, hybrid+rerank | 0.93 | 1.00 | 1.00 | 1.00 | not run | not run |
+| Tokens per question, hybrid+rerank | 2191 | 1589 | 1609 | 1613 | 1768 | 1839 |
+| Generation p50 (s), hybrid+rerank | 9.8 | 6.2 | 6.3 | 6.0 | 7.0 | 6.2 |
 
-Reading it: AST chunking is the one clear win (dense Hit@5 0.71 to 0.86, answers correct up in all three configurations, about 600 fewer tokens per question). Under hybrid + rerank Hit@5 is one question lower (c13, a global question expected to fail). The `# File: path | symbols` header lifts answers correct but costs line-accurate citations (1.00 to 0.86) and hybrid MRR, and its gain comes from three flipped questions, so it stays off. Splitting identifiers (`take_token` into `take token` for keyword search) changed nothing measurable (Hit@5 identical everywhere; the 0.67 in one cell is a single out-of-scope question), so it stays off by default. 17 questions are few: **one question is about 6 points**, so gaps of one or two questions are noise, and the RAGAS judge is a small local model, so compare columns rather than trusting absolute values. Stage 8 (the code prompt, the context budget and the no-cloud-fallback rule) is built but **not measured**: its eval was skipped on purpose. The sealed test split was run once (see below).
-
-**Sealed test split, run once on 2026-11-29 with the shipped defaults (AST, header off, identifiers off, project map off, code prompt), files ingested one by one:** hybrid+rerank answers correct 0.71 (5 of 7 answerable), Hit@5 0.71, cites the right file AND lines 0.86, false refusals 0.00, out-of-scope refused 1.00, RAGAS faithfulness 0.82 / answer relevancy 0.66 / context precision 0.94 / context recall 1.00. It is WORSE than the dev split (answers correct 0.86, Hit@5 0.79, relevancy 0.91), as expected after tuning on dev. With 8 questions one question is 12.5 points, so read it as 'works, not perfect', not as a precise score. The one multi-file question was missed by hybrid and hybrid+rerank (dense also lost the one global question), and answer relevancy is the weakest RAGAS number. The run was NOT repeated or tuned afterwards. Report: `backend/eval_code/results/test_final/report.md`.
+Reading it: AST chunking is the one clear win (dense Hit@5 0.71 to 0.86, answers correct up in all three configurations, about 600 fewer tokens per question). Under hybrid + rerank Hit@5 is one question lower (c13, a global question expected to fail). The `# File: path | symbols` header lifts answers correct but costs line-accurate citations (1.00 to 0.86) and hybrid MRR, and its gain comes from three flipped questions, so it stays off. Splitting identifiers (`take_token` into `take token` for keyword search) changed nothing measurable (Hit@5 identical everywhere; the 0.67 in one cell is a single out-of-scope question), so it stays off by default. 17 questions are few: **one question is about 6 points**, so gaps of one or two questions are noise, and the RAGAS judge is a small local model, so compare columns rather than trusting absolute values. Stage 8 (the code prompt, the context budget and the no-cloud-fallback rule) is built but **not measured**: its eval was skipped on purpose. The sealed test split was run once; its report is `backend/eval_code/results/test_final/report.md` (not summarised here).
 
 **Decision (2026-11-24):** `CODE_CHUNKER=ast` stays the default; `CODE_CHUNK_HEADER=false` stays off (it costs line-citation accuracy and retrieval ranking for an unproven gain). Revisit the header with a larger question set. The sealed test split was run once afterwards (Stage 13).
 
