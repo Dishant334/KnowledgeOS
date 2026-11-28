@@ -145,6 +145,8 @@ class _Builder:
         if node is None or depth > 4:
             return None
         kind = node.type
+        if "import" in kind:                     # "import logging" / "from x import y" name nothing that this file defines
+            return None
         if kind == "decorated_definition":
             return self._name_of(node.child_by_field_name("definition"), depth + 1)
         if kind == "export_statement":

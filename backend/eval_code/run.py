@@ -42,6 +42,9 @@ def parse_args(argv=None):
                    help="put '# File: path | symbol' in front of each chunk (default: the app's CODE_CHUNK_HEADER setting)")
     p.add_argument("--identifiers", default=None, choices=["on", "off"],
                    help="keyword search also sees the parts of identifiers, take_token -> take token (default: the app's CODE_SPLIT_IDENTIFIERS)")
+    p.add_argument("--zip", action="store_true", help="ingest the corpus as ONE project zip (the real zip path) instead of file by file")
+    p.add_argument("--project-map", default=None, choices=["on", "off"],
+                   help="a project zip also gets one chunk listing every file and its symbols (needs --zip; default: the app's CODE_PROJECT_MAP)")
     p.add_argument("--prompt", default="code", choices=["docs", "code"],
                    help="which prompt and context budget the answers use: the code chat's (default) or the documents one (the Stage 1-7 runs)")
     p.add_argument("--top-k", type=int, default=None, help="chunks handed to the LLM (default: the app's CODE_TOP_K, 5)")
@@ -74,6 +77,8 @@ def configure_environment(args) -> None:
         os.environ["CODE_CONTEXT_TOKENS"] = str(args.context_tokens)
     if args.identifiers:
         os.environ["CODE_SPLIT_IDENTIFIERS"] = "true" if args.identifiers == "on" else "false"
+    if args.project_map:
+        os.environ["CODE_PROJECT_MAP"] = "true" if args.project_map == "on" else "false"
     os.environ["LANGSMITH_TRACING"] = "true" if args.trace else "false"
     os.environ.setdefault("UNSTRUCTURED_DISABLE_NOTICE", "1")
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
@@ -146,7 +151,7 @@ def main(argv=None) -> Path:
           f"header {'on' if settings.code_chunk_header else 'off'}, identifiers {'split' if settings.code_split_identifiers else 'whole'})", flush=True)
     corpus_info = {"documents": 0, "chunks": 0}
     if not args.skip_ingest:
-        corpus_info = load_or_run(out_dir / "corpus.json", reuse, ingest_corpus)
+        corpus_info = load_or_run(out_dir / "corpus.json", reuse, lambda: ingest_corpus(as_zip=args.zip))
     print(f"      {corpus_info['documents']} files -> {corpus_info['chunks']} chunks", flush=True)
 
     ragas_ids = choose_ragas_questions(golden_list, args.ragas_sample)
@@ -192,6 +197,7 @@ def main(argv=None) -> Path:
     summaries = {c: summarise_config(samples_by_config[c], golden, ragas_by_config.get(c)) for c in args.configs}
     chunking = (f"{settings.code_chunker}, header {'on' if settings.code_chunk_header else 'off'}, "
                 f"identifiers {'split' if settings.code_split_identifiers else 'whole'}, "
+                f"{'zip' if args.zip else 'files'}, project map {'on' if settings.code_project_map else 'off'}, "
                 f"{args.prompt} prompt, top-{settings.code_top_k}, {settings.code_context_tokens} tokens")
     info = {
         "date": datetime.now().strftime("%Y-%m-%d %H:%M"), "questions": len(golden_list),

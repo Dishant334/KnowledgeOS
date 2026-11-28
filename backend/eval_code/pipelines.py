@@ -59,7 +59,7 @@ def describe(chunks) -> list[dict]:
     return [
         {
             "text": chunk.document.page_content,
-            "source": chunk.document.metadata.get("source_name"),
+            "source": chunk.document.metadata.get("file_path") or chunk.document.metadata.get("source_name"),
             "page": chunk.document.metadata.get("page_number"),
             "score": chunk.rerank_score if chunk.rerank_score is not None else chunk.fused_score,
             "file_path": chunk.document.metadata.get("file_path"),

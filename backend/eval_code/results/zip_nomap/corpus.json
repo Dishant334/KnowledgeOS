@@ -1,0 +1,8 @@
+{
+ "collection": "knowledgeos_eval_code",
+ "documents": 24,
+ "chunks": 129,
+ "chunks_per_document": {
+  "corpus.zip": 129
+ }
+}

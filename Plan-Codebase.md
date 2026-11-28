@@ -291,7 +291,8 @@ Every stage ends with **STOP**. Each lists: *Learn · Files · Do · Security ·
 **Done when:** every malicious fixture is refused or skipped safely and a normal project zip is searchable.
 **STOP.**
 
-### Stage 10: Project-map chunk ⏳
+### Stage 10: Project-map chunk ✅ (built and measured; OFF by default)
+**Status:** `build_project_map` (`ingestion/chunking/project_map.py`) lists every file of a project zip with the classes/functions the AST chunker found in it (imports no longer count as symbols), as 1+ chunks with `chunk_kind="project_map"`; no LLM call; setting `CODE_PROJECT_MAP` (default false); eval flags `--zip` and `--project-map on|off`. Measured on the 17 dev questions, corpus ingested as ONE zip, map off vs on (129 vs 131 chunks): hybrid+rerank Hit@5 0.79 vs 0.79, answers correct 0.86 vs 0.93; hybrid Hit@5 0.93 vs 0.86, answers correct 0.86 vs 0.93; dense unchanged. The two global questions c13/c14 became correct in one config each (c13 hybrid+rerank, c14 hybrid), one multi question lost its hit in hybrid. The map was retrieved for 4-6 questions per config, including direct ones where it takes a slot. Verdict: within noise (one question is about 6 points), so it stays OFF. Note: in a zip run the exact metric "Cites an expected file" reads 0.00 because every citation's source is `corpus.zip`; use the file+lines metrics there. Full table: `backend/eval_code/results/comparison_project_map.md`.
 **Learn:** why retrieval struggles with global questions and how an index chunk helps.
 **Files:** the zip/code loader or chunker, tests, eval.
 **Do:** generate one extra chunk per project listing paths and top-level classes/functions (from the AST, no LLM call), marked `chunk_kind="project_map"`; cap its size (split if large).
@@ -370,6 +371,8 @@ Reading it: AST chunking is the one clear win (dense Hit@5 0.71 to 0.86, answers
 **Decision (2026-11-24):** `CODE_CHUNKER=ast` stays the default; `CODE_CHUNK_HEADER=false` stays off (it costs line-citation accuracy and retrieval ranking for an unproven gain). Revisit the header with a larger question set. The sealed test split has not been run (Stage 13 only).
 
 **Decision (2026-11-26):** `CODE_SPLIT_IDENTIFIERS=false` (Stage 7 showed no measurable gain; the code stays, code chats only). Stage 8 eval skipped by the owner's choice; `CODE_CONTEXT_TOKENS=3000` and `CODE_TOP_K=5` keep the old behaviour until someone measures a change, `CODE_ALLOW_CLOUD_FALLBACK=false` (S7).
+
+**Decision (2026-11-29):** `CODE_PROJECT_MAP=false` (Stage 10 gave a +0.07 answers-correct gain on two configs that is within noise, with Hit@5 unchanged or lower; the map also takes a prompt slot on direct questions). The code stays.
 
 **Decision log:** (date · decision · reason · measured result)
 

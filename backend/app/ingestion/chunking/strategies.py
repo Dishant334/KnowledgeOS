@@ -14,6 +14,7 @@ from langchain_text_splitters import (
 from app.ingestion.chunking.ast_chunker import ast_chunks  # CODEBASE-FEATURE
 from app.ingestion.chunking.base import ChunkingStrategy
 from app.ingestion.chunking.model import ChunkingConfig
+from app.ingestion.chunking.project_map import build_project_map  # CODEBASE-FEATURE (Stage 10)
 
 logger = logging.getLogger(__name__)
 
@@ -366,4 +367,10 @@ class ProjectChunkingStrategy(ChunkingStrategy):
                 chunks.extend(self.split(document))
             except Exception:
                 logger.warning("chunking failed for one file of a project zip; it was left out", exc_info=True)
+        from app.core.config import settings
+        if settings.code_project_map:                  # Stage 10: one extra chunk that lists the whole project
+            try:
+                chunks.extend(build_project_map(chunks, self.config.chunk_size, self.config.encoding_name))
+            except Exception:
+                logger.warning("the project map could not be built; the project is indexed without it", exc_info=True)
         return chunks

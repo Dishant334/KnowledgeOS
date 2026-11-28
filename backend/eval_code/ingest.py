@@ -14,7 +14,8 @@ EVAL_USER_ID = 424242   # every eval chunk is "uploaded by" this fake user, so r
 PROTECTED_COLLECTIONS = {"documents", "knowledgeos_eval"}
 
 
-def ingest_corpus(reset: bool = True) -> dict:
+def ingest_corpus(reset: bool = True, as_zip: bool = False) -> dict:
+    """`as_zip`: send the whole corpus as ONE project zip (the Stage 9 path, needed to test the Stage 10 project map)."""
     from app.core.config import settings
     from app.ingestion.embedding.models import EmbeddingConfig
     from app.ingestion.embedding.vector_store import get_qdrant_client
@@ -32,7 +33,10 @@ def ingest_corpus(reset: bool = True) -> dict:
 
     created_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     chunks_per_file = {}
-    for number, source in enumerate(build_corpus(), start=1):
+    sources = build_corpus()
+    if as_zip:
+        return _ingest_as_zip(sources, config, created_at)
+    for number, source in enumerate(sources, start=1):
         metadata = {
             "document_id": str(number),
             "uploaded_by": str(EVAL_USER_ID),
@@ -54,3 +58,27 @@ def ingest_corpus(reset: bool = True) -> dict:
         "chunks": sum(chunks_per_file.values()),
         "chunks_per_document": chunks_per_file,
     }
+
+
+def _ingest_as_zip(sources, config, created_at: str) -> dict:
+    import io
+    import zipfile
+
+    from app.ingestion.loaders.zip_loader import ZIP_MIME_TYPE
+    from app.ingestion.pipeline import ingest_file
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for source in sources:
+            archive.writestr(source.filename, source.data)
+    data = buffer.getvalue()
+    metadata = {
+        "document_id": "1", "uploaded_by": str(EVAL_USER_ID), "doc_type": "code", "mime_type": ZIP_MIME_TYPE,
+        "source_name": "corpus.zip", "document_hash": hashlib.sha256(data).hexdigest(),
+        "embedding_model": config.dense_model_name, "created_at": created_at,
+    }
+    result = ingest_file(data, "corpus.zip", ZIP_MIME_TYPE, metadata)
+    if not result.success:
+        raise RuntimeError(f"ingesting the corpus zip failed: {result.error}")
+    return {"collection": config.collection_name, "documents": len(sources), "chunks": result.num_chunks,
+            "chunks_per_document": {"corpus.zip": result.num_chunks}}
