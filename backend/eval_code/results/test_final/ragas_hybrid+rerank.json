@@ -1,0 +1,51 @@
+[
+ {
+  "id": "c18",
+  "faithfulness": 1.0,
+  "answer_relevancy": 0.0,
+  "context_precision": 0.99999999998,
+  "context_recall": 1.0
+ },
+ {
+  "id": "c19",
+  "faithfulness": 0.5,
+  "answer_relevancy": 0.0,
+  "context_precision": 0.99999999998,
+  "context_recall": 1.0
+ },
+ {
+  "id": "c20",
+  "faithfulness": 0.6,
+  "answer_relevancy": 0.8753200117049854,
+  "context_precision": 0.9166666666361111,
+  "context_recall": 1.0
+ },
+ {
+  "id": "c21",
+  "faithfulness": 1.0,
+  "answer_relevancy": 0.8926181337404172,
+  "context_precision": 0.7555555555303703,
+  "context_recall": 1.0
+ },
+ {
+  "id": "c22",
+  "faithfulness": 0.6666666666666666,
+  "answer_relevancy": 0.9499011295853941,
+  "context_precision": 0.99999999995,
+  "context_recall": 1.0
+ },
+ {
+  "id": "c23",
+  "faithfulness": 1.0,
+  "answer_relevancy": 0.9405002183594867,
+  "context_precision": 0.8874999999778125,
+  "context_recall": 1.0
+ },
+ {
+  "id": "c24",
+  "faithfulness": 1.0,
+  "answer_relevancy": 0.9513068871453613,
+  "context_precision": 0.999999999975,
+  "context_recall": 1.0
+ }
+]

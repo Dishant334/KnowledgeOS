@@ -159,40 +159,40 @@ Measured with the evaluation harness in [`backend/eval/`](backend/eval/README.md
 
 Adding BM25 to dense search fixes most misses: answers correct go from 0.74 to 0.93. Reranking then puts the right passage first more often (MRR 0.78 to 0.85) and lowers false refusals. RAGAS scores come from a small local judge on a 20-question sample, so they're useful for comparing columns, not as absolute numbers.
 
-### Chat with a codebase (in progress)
+### Chat with a codebase
 
-A second mode answers questions about source code and cites `path · lines a-b`. It has its own evaluation in [`backend/eval_code/`](backend/eval_code/README.md), separate from the one above: a frozen 24-file copy of this project, 25 questions (17 dev, 8 sealed test), the same three retrieval configurations, exact metrics plus RAGAS with the local Qwen3 8B judge. Each column changes one thing from the previous one:
+A second mode answers questions about source code and cites `path · lines a-b`. It has its own evaluation in [`backend/eval_code/`](backend/eval_code/README.md), separate from the one above: a frozen 24-file copy of this project, 25 questions (17 dev, 8 sealed test), the same three retrieval configurations, exact metrics plus RAGAS with the local Qwen3 8B judge. The first four columns each change one thing from the previous one; the last two ingest the same files as one project zip (the real upload path), without and with the project-map chunk (RAGAS was not run for those two):
 
-| Metric (dev split, 17 questions) | Splitter (baseline) | AST | AST + header | AST + identifiers |
-|---|---|---|---|---|
-| Hit@5, dense | 0.71 | 0.86 | 0.79 | 0.86 |
-| Hit@5, hybrid | 0.86 | 0.93 | 0.86 | 0.93 |
-| Hit@5, hybrid+rerank | 0.86 | 0.79 | 0.79 | 0.79 |
-| MRR, dense | 0.60 | 0.77 | 0.65 | 0.77 |
-| MRR, hybrid | 0.88 | 0.82 | 0.73 | 0.79 |
-| MRR, hybrid+rerank | 0.77 | 0.80 | 0.83 | 0.80 |
-| Answers correct, dense | 0.71 | 0.79 | 0.86 | 0.79 |
-| Answers correct, hybrid | 0.79 | 0.86 | 0.93 | 0.86 |
-| Answers correct, hybrid+rerank | 0.79 | 0.86 | 1.00 | 0.86 |
-| False refusals, hybrid+rerank | 0.00 | 0.00 | 0.00 | 0.00 |
-| Refuses out-of-scope, hybrid | 0.67 | 1.00 | 1.00 | 0.67 |
-| Refuses out-of-scope, hybrid+rerank | 1.00 | 1.00 | 1.00 | 1.00 |
-| Cites right file AND lines, hybrid+rerank | 1.00 | 1.00 | 0.86 | 1.00 |
-| Citation line precision, hybrid+rerank | 0.96 | 0.90 | 0.82 | 0.90 |
-| RAGAS faithfulness, hybrid+rerank | 0.89 | 0.94 | 0.93 | 0.94 |
-| RAGAS answer relevancy, hybrid+rerank | 0.90 | 0.91 | 0.89 | 0.91 |
-| RAGAS context precision, hybrid+rerank | 0.82 | 0.89 | 0.94 | 0.89 |
-| RAGAS context recall, hybrid+rerank | 0.93 | 1.00 | 1.00 | 1.00 |
-| Tokens per question, hybrid+rerank | 2191 | 1589 | 1609 | 1613 |
-| Generation p50 (s), hybrid+rerank | 9.8 | 6.2 | 6.3 | 6.0 |
+| Metric (dev split, 17 questions) | Splitter (baseline) | AST | AST + header | AST + identifiers | AST, ingested as a project zip | AST zip + project map | Final config, sealed TEST split (8 q) |
+|---|---|---|---|---|---|---|---|
+| Hit@5, dense | 0.71 | 0.86 | 0.79 | 0.86 | 0.86 | 0.86 | 0.71 |
+| Hit@5, hybrid | 0.86 | 0.93 | 0.86 | 0.93 | 0.93 | 0.86 | 0.57 |
+| Hit@5, hybrid+rerank | 0.86 | 0.79 | 0.79 | 0.79 | 0.79 | 0.79 | 0.71 |
+| MRR, dense | 0.60 | 0.77 | 0.65 | 0.77 | 0.77 | 0.73 | 0.61 |
+| MRR, hybrid | 0.88 | 0.82 | 0.73 | 0.79 | 0.77 | 0.77 | 0.79 |
+| MRR, hybrid+rerank | 0.77 | 0.80 | 0.83 | 0.80 | 0.80 | 0.80 | 0.79 |
+| Answers correct, dense | 0.71 | 0.79 | 0.86 | 0.79 | 0.86 | 0.86 | 0.71 |
+| Answers correct, hybrid | 0.79 | 0.86 | 0.93 | 0.86 | 0.86 | 0.93 | 0.71 |
+| Answers correct, hybrid+rerank | 0.79 | 0.86 | 1.00 | 0.86 | 0.86 | 0.93 | 0.71 |
+| False refusals, hybrid+rerank | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| Refuses out-of-scope, hybrid | 0.67 | 1.00 | 1.00 | 0.67 | 1.00 | 1.00 | 1.00 |
+| Refuses out-of-scope, hybrid+rerank | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Cites right file AND lines, hybrid+rerank | 1.00 | 1.00 | 0.86 | 1.00 | 0.93 | 0.86 | 0.86 |
+| Citation line precision, hybrid+rerank | 0.96 | 0.90 | 0.82 | 0.90 | 0.77 | 0.74 | 0.76 |
+| RAGAS faithfulness, hybrid+rerank | 0.89 | 0.94 | 0.93 | 0.94 | not run | not run | 0.82 |
+| RAGAS answer relevancy, hybrid+rerank | 0.90 | 0.91 | 0.89 | 0.91 | not run | not run | 0.66 |
+| RAGAS context precision, hybrid+rerank | 0.82 | 0.89 | 0.94 | 0.89 | not run | not run | 0.94 |
+| RAGAS context recall, hybrid+rerank | 0.93 | 1.00 | 1.00 | 1.00 | not run | not run | 1.00 |
+| Tokens per question, hybrid+rerank | 2191 | 1589 | 1609 | 1613 | 1768 | 1839 | 1748 |
+| Generation p50 (s), hybrid+rerank | 9.8 | 6.2 | 6.3 | 6.0 | 7.0 | 6.2 | 7.0 |
 
-AST chunking is the one clear win (dense Hit@5 0.71 to 0.86, answers correct up in all three configurations, about 600 fewer tokens per question). Under hybrid + rerank Hit@5 is one question lower (c13, a global question expected to fail). The `# File: path | symbols` header lifts answers correct but costs line-accurate citations (1.00 to 0.86) and hybrid MRR, and its gain comes from three flipped questions, so it stays off. Splitting identifiers (`take_token` into `take token` for keyword search) changed nothing measurable (Hit@5 identical everywhere; the 0.67 in one cell is a single out-of-scope question), so it stays off by default. 17 questions are few: **one question is about 6 points**, so gaps of one or two questions are noise, and the RAGAS judge is a small local model, so compare columns rather than trusting absolute values. Stage 8 (the code prompt, the context budget and the no-cloud-fallback rule) is built but **not measured**: its eval was skipped on purpose. The sealed test split (8 questions) has not been run. Full tables: [`backend/eval_code/results/`](backend/eval_code/results/).
+AST chunking is the one clear win (dense Hit@5 0.71 to 0.86, answers correct up in all three configurations, about 600 fewer tokens per question). Under hybrid + rerank Hit@5 is one question lower (c13, a global question expected to fail). The `# File: path | symbols` header lifts answers correct but costs line-accurate citations (1.00 to 0.86) and hybrid MRR, and its gain comes from three flipped questions, so it stays off. Splitting identifiers (`take_token` into `take token` for keyword search) changed nothing measurable (Hit@5 identical everywhere; the 0.67 in one cell is a single out-of-scope question), so it stays off by default. 17 questions are few: **one question is about 6 points**, so gaps of one or two questions are noise, and the RAGAS judge is a small local model, so compare columns rather than trusting absolute values. Stage 8 (the code prompt, the context budget and the no-cloud-fallback rule) is built but **not measured**: its eval was skipped on purpose. **Sealed test split, run once on 2026-11-29 with the shipped defaults (AST, header off, identifiers off, project map off, code prompt), files ingested one by one:** hybrid+rerank answers correct 0.71 (5 of 7 answerable), Hit@5 0.71, cites the right file AND lines 0.86, false refusals 0.00, out-of-scope refused 1.00, RAGAS faithfulness 0.82 / answer relevancy 0.66 / context precision 0.94 / context recall 1.00. It is WORSE than the dev split (answers correct 0.86, Hit@5 0.79, relevancy 0.91), as expected after tuning on dev. With 8 questions one question is 12.5 points, so read it as 'works, not perfect', not as a precise score. The one multi-file question was missed by hybrid and hybrid+rerank (dense also lost the one global question), and answer relevancy is the weakest RAGAS number. The run was NOT repeated or tuned afterwards. Report: `backend/eval_code/results/test_final/report.md`. Full tables: [`backend/eval_code/results/`](backend/eval_code/results/).
 
 ### Tests
 
 | | Tests | What they cover |
 |---|---|---|
-| **Backend** (pytest) | **993 passing** (95% line coverage was measured at 653 tests) | Mostly integration tests against **real** Postgres, Qdrant and Redis, the real embedding and reranking models, and a real Celery worker end to end. The LLM is faked for determinism, and a smaller set runs against real local Qwen. Includes auth, rate limits, ingestion of every file type, retrieval, citations, memory and prompt injection. |
+| **Backend** (pytest) | **1077 passing** (95% line coverage was measured at 653 tests) | Mostly integration tests against **real** Postgres, Qdrant and Redis, the real embedding and reranking models, and a real Celery worker end to end. The LLM is faked for determinism, and a smaller set runs against real local Qwen. Includes auth, rate limits, ingestion of every file type, retrieval, citations, memory and prompt injection. |
 | **Frontend** (Vitest + Testing Library) | **286 passing, under 2 s** | Error mapping, the SSE stream parser (split chunks, cut-off streams, abort), components, upload and conversation hooks (with fake timers), and an integration test of the whole chat screen. The API and Clerk are mocked. |
 
 ## Security
@@ -206,6 +206,13 @@ What the pipeline guarantees, proven by deterministic tests that assume a **full
 - Secrets and instruction-like text are refused as memory facts.
 - The frontend renders answers and snippets as plain text, never as HTML or markdown.
 - Clerk JWTs are verified on every route. The only anonymous routes are `/health` and the signed Clerk webhook. CORS uses an allow-list. Raw error text from failed documents is never returned to the client.
+
+The code chat adds (each with a named test, see the register in [`Plan-Codebase.md`](Plan-Codebase.md)):
+
+- A project zip is never extracted to disk: path traversal, symlinks, nested archives, zip bombs, minified and binary files are skipped, and one bad file never fails the upload.
+- Secret-looking text inside source files (private keys, AWS/GitHub/OpenAI/Google/Slack keys, `password = "..."` values) is replaced with `[REDACTED]` before chunking, so it is never indexed, cited or sent to the model. This only catches well-known key shapes.
+- A code chat answers with the local model only; the cloud fallback is off for code unless `CODE_ALLOW_CLOUD_FALLBACK=true`, because it would send your source to a third party.
+- Code is capped per user (`CODE_QUOTA_MB`), file content is never logged, and one user's code never reaches another.
 
 Known gaps, documented as strict `xfail` tests so a fix shows up immediately:
 1. Model output isn't filtered: a markdown image link to an attacker's server would pass through the API. The bundled frontend is safe because it never renders markdown.

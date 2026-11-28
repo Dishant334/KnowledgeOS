@@ -1,0 +1,962 @@
+[
+ {
+  "id": "c18",
+  "type": "direct",
+  "config": "hybrid+rerank",
+  "question": "How many long-term memory facts can one user have at most?",
+  "reference": "15 (MAX_MEMORIES_PER_USER).",
+  "contexts": [
+   {
+    "text": "# app/memory/store.py\n#\n# Long-term memory: short facts about a user that are remembered across ALL of\n# their conversations. Stored with LangGraph's PostgresStore (the store LangChain\n# recommends for long-term memory) in our own Postgres database.\n#\n# Layout: namespace (\"user_memory\", \"<user id>\") -> one item per fact,\n#         value = {\"text\": \"...\", \"source_conversation_id\": 12 or None}\n# The namespace is what keeps users apart: every function takes a user_id and\n# only ever touches that user's namespace.\n\nimport logging\nimport re\nimport uuid",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.5297967195510864,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 1,
+    "end_line": 14
+   },
+   {
+    "text": "# Once the not-yet-summarized messages pass HISTORY_MAX_TOKENS, the older ones are\n# folded into the summary and about this much of the newest stays as raw messages.\nRECENT_KEEP_TOKENS = 800\n\n# Most tokens the long-term memory facts may take in one prompt\nMEMORY_MAX_TOKENS = 500\n\nNO_ANSWER = \"I don't have enough information to answer that.\"\n\n# Ways a model says \"the context doesn't answer this\" (checked in lowercase,\n# after turning typographic apostrophes into plain ones)\nREFUSAL_PHRASES = (\n    \"don't have enough information\",\n    \"do not have enough information\",\n    \"not enough information\",\n    \"does not contain enough information\",\n    \"doesn't contain enough information\",\n    \"does not provide enough information\",\n    \"doesn't provide enough information\",\n    \"insufficient information\",\n    \"no information\",\n    \"i don't know\",\n    \"i do not know\",\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.5212704539299011,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 24,
+    "end_line": 47
+   },
+   {
+    "text": "def list_memories(user_id: int) -> list[Memory]:\n    \"\"\"All remembered facts of this user, oldest first.\"\"\"\n    items = get_memory_store().search(_namespace(user_id), limit=MAX_MEMORIES_PER_USER + 100)\n    return sorted((_to_memory(item) for item in items), key=lambda memory: memory.created_at)\n\n\ndef add_memory(user_id: int, text: str, conversation_id: int | None = None) -> Memory:\n    \"\"\"\n    Stores one fact. Raises ValueError if the text is not allowed (see clean_memory_text)\n    and MemoryLimitError if the user already has the maximum.\n    \"\"\"\n    cleaned = clean_memory_text(text)\n    if cleaned is None:\n        raise ValueError(\"This text is empty, looks sensitive, or looks like an instruction\")\n    if len(list_memories(user_id)) >= MAX_MEMORIES_PER_USER:\n        raise MemoryLimitError(f\"You can keep at most {MAX_MEMORIES_PER_USER} memories\")\n\n    key = uuid.uuid4().hex\n    store = get_memory_store()\n    store.put(_namespace(user_id), key, {\"text\": cleaned, \"source_conversation_id\": conversation_id})\n    return _to_memory(store.get(_namespace(user_id), key))",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": -0.6335448026657104,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 109,
+    "end_line": 129
+   },
+   {
+    "text": "def stream_answer(\n    question: str,\n    llm,\n    chunks: list[ScoredChunk],\n    history: list[tuple[str, str]] | None = None,\n    summary: str = \"\",\n    memories: list[str] | None = None,\n) -> Iterator[tuple[str, object]]:\n    \"\"\"\n    The answer, piece by piece. Yields (\"token\", text) for every piece the model produces,\n    then exactly one (\"final\", GenerationResult).\n\n    The final result is the one to trust: refusal detection and the citation filter need the\n    COMPLETE text, so they run at the end. If the model refuses or answers nothing, the tokens\n    already streamed are only a preview and the final answer replaces them.\n\n    If there is nothing to answer from, the LLM is not called at all (it could only guess).\n    `history` is the recent conversation; `summary` covers the older part;\n    `memories` are long-term facts about the user from earlier conversations.\n    Both are background only: the answer still comes from the retrieved context.\n    \"\"\"\n    if not chunks:\n        yield from _refusal_events()\n        return\n\n    augmented = get_context_builder().build(chunks)\n    if augmented.chunks_used == 0:\n        logger.warning(\"All %d retrieved chunks are bigger than the context budget\", len(chunks))\n        yield from _refusal_events()\n        return\n\n    chain = build_generation_chain(llm)\n    pieces = []\n    for piece in chain.stream(\n        {\n            \"context\": augmented.prompt_context,\n            \"question\": question,\n            \"history\": to_chat_messages(history or []),\n            \"summary_block\": summary_block(summary),\n            \"memory_block\": memory_block(memories or []),\n        }\n    ):\n        if piece:\n            pieces.append(piece)\n            yield \"token\", piece\n\n    answer = \"\".join(pieces)\n\n    if not answer.strip():\n        logger.warning(\"The model returned an empty answer\")\n        yield from _refusal_events()\n        return\n\n    if is_refusal(answer):\n        yield \"final\", GenerationResult(answer=answer, citations=[], abstained=True)\n        return\n\n    yield \"final\", GenerationResult(\n        answer=answer,\n        citations=only_cited(augmented.citations, answer),\n        abstained=False,\n    )",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -1.2336671352386475,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 211,
+    "end_line": 272
+   },
+   {
+    "text": "\"\"\"\nSocial messages are answered and remembered at once, with no search and no LLM call:\n\n    \"hello, how are you? myself Dishant Kumar, what's your name?\"\n      -> \"Hello Dishant Kumar! I'm doing well, thanks for asking. I'm KnowledgeOS, ... I'll remember your name.\"\n\nA message is split into clauses; each clause is a SELF-FACT, a SOCIAL phrase, or OTHER (a real question).\nOnly when nothing is OTHER is the whole message social. Self-facts (also inside a message that asks a real\nquestion) are stored in long-term memory:\n\n    name       \"my name is X\", \"myself X\", \"I'm X\" / \"I am X\", \"call me X\", \"this is X\"   -> \"Name: X\"\n    role       \"I am a/an X\", \"I work as a/an X\"                                          -> \"Role: X\"\n    workplace  \"I work at/for X\", \"I work in X\"                                           -> \"Works at: X\" / \"Works in: X\"\n    preference \"I prefer X\"                                                               -> \"Prefers: X\"\n\nLook-alikes are rejected (\"I'm fine\", \"I am not sure\", \"I am looking for the policy\", \"this is great\"):\na name is 1-3 plain words, none of them a common word. The stored text still goes through the memory\nguard (no secrets, no instructions) in app/memory/store.py. Everything else a conversation says about the\nuser is learned by the per-conversation memory step (an LLM call, see services/conversation_memory.py).\n\"\"\"",
+    "source": "backend/app/services/introductions.py",
+    "page": null,
+    "score": -1.4615308046340942,
+    "file_path": "backend/app/services/introductions.py",
+    "start_line": 1,
+    "end_line": 20
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "# app/memory/store.py\n#\n# Long-term memory: short facts about a user that are remembered across ALL of\n# their conversations. Stored with LangGraph's PostgresStore (the store LangChain\n# recommends for long-term memory) in our own Postgres database.\n#\n# Layout: namespace (\"user_memory\", \"<user id>\") -> one item per fact,\n#         value = {\"text\": \"...\", \"source_conversation_id\": 12 or None}\n# The namespace is what keeps users apart: every function takes a user_id and\n# only ever touches that user's namespace.\n\nimport logging\nimport re\nimport uuid",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.5297967195510864,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 1,
+    "end_line": 14
+   },
+   {
+    "text": "# Once the not-yet-summarized messages pass HISTORY_MAX_TOKENS, the older ones are\n# folded into the summary and about this much of the newest stays as raw messages.\nRECENT_KEEP_TOKENS = 800\n\n# Most tokens the long-term memory facts may take in one prompt\nMEMORY_MAX_TOKENS = 500\n\nNO_ANSWER = \"I don't have enough information to answer that.\"\n\n# Ways a model says \"the context doesn't answer this\" (checked in lowercase,\n# after turning typographic apostrophes into plain ones)\nREFUSAL_PHRASES = (\n    \"don't have enough information\",\n    \"do not have enough information\",\n    \"not enough information\",\n    \"does not contain enough information\",\n    \"doesn't contain enough information\",\n    \"does not provide enough information\",\n    \"doesn't provide enough information\",\n    \"insufficient information\",\n    \"no information\",\n    \"i don't know\",\n    \"i do not know\",\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.5212704539299011,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 24,
+    "end_line": 47
+   },
+   {
+    "text": "def list_memories(user_id: int) -> list[Memory]:\n    \"\"\"All remembered facts of this user, oldest first.\"\"\"\n    items = get_memory_store().search(_namespace(user_id), limit=MAX_MEMORIES_PER_USER + 100)\n    return sorted((_to_memory(item) for item in items), key=lambda memory: memory.created_at)\n\n\ndef add_memory(user_id: int, text: str, conversation_id: int | None = None) -> Memory:\n    \"\"\"\n    Stores one fact. Raises ValueError if the text is not allowed (see clean_memory_text)\n    and MemoryLimitError if the user already has the maximum.\n    \"\"\"\n    cleaned = clean_memory_text(text)\n    if cleaned is None:\n        raise ValueError(\"This text is empty, looks sensitive, or looks like an instruction\")\n    if len(list_memories(user_id)) >= MAX_MEMORIES_PER_USER:\n        raise MemoryLimitError(f\"You can keep at most {MAX_MEMORIES_PER_USER} memories\")\n\n    key = uuid.uuid4().hex\n    store = get_memory_store()\n    store.put(_namespace(user_id), key, {\"text\": cleaned, \"source_conversation_id\": conversation_id})\n    return _to_memory(store.get(_namespace(user_id), key))",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": -0.6335448026657104,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 109,
+    "end_line": 129
+   },
+   {
+    "text": "def stream_answer(\n    question: str,\n    llm,\n    chunks: list[ScoredChunk],\n    history: list[tuple[str, str]] | None = None,\n    summary: str = \"\",\n    memories: list[str] | None = None,\n) -> Iterator[tuple[str, object]]:\n    \"\"\"\n    The answer, piece by piece. Yields (\"token\", text) for every piece the model produces,\n    then exactly one (\"final\", GenerationResult).\n\n    The final result is the one to trust: refusal detection and the citation filter need the\n    COMPLETE text, so they run at the end. If the model refuses or answers nothing, the tokens\n    already streamed are only a preview and the final answer replaces them.\n\n    If there is nothing to answer from, the LLM is not called at all (it could only guess).\n    `history` is the recent conversation; `summary` covers the older part;\n    `memories` are long-term facts about the user from earlier conversations.\n    Both are background only: the answer still comes from the retrieved context.\n    \"\"\"\n    if not chunks:\n        yield from _refusal_events()\n        return\n\n    augmented = get_context_builder().build(chunks)\n    if augmented.chunks_used == 0:\n        logger.warning(\"All %d retrieved chunks are bigger than the context budget\", len(chunks))\n        yield from _refusal_events()\n        return\n\n    chain = build_generation_chain(llm)\n    pieces = []\n    for piece in chain.stream(\n        {\n            \"context\": augmented.prompt_context,\n            \"question\": question,\n            \"history\": to_chat_messages(history or []),\n            \"summary_block\": summary_block(summary),\n            \"memory_block\": memory_block(memories or []),\n        }\n    ):\n        if piece:\n            pieces.append(piece)\n            yield \"token\", piece\n\n    answer = \"\".join(pieces)\n\n    if not answer.strip():\n        logger.warning(\"The model returned an empty answer\")\n        yield from _refusal_events()\n        return\n\n    if is_refusal(answer):\n        yield \"final\", GenerationResult(answer=answer, citations=[], abstained=True)\n        return\n\n    yield \"final\", GenerationResult(\n        answer=answer,\n        citations=only_cited(augmented.citations, answer),\n        abstained=False,\n    )",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -1.2336671352386475,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 211,
+    "end_line": 272
+   },
+   {
+    "text": "\"\"\"\nSocial messages are answered and remembered at once, with no search and no LLM call:\n\n    \"hello, how are you? myself Dishant Kumar, what's your name?\"\n      -> \"Hello Dishant Kumar! I'm doing well, thanks for asking. I'm KnowledgeOS, ... I'll remember your name.\"\n\nA message is split into clauses; each clause is a SELF-FACT, a SOCIAL phrase, or OTHER (a real question).\nOnly when nothing is OTHER is the whole message social. Self-facts (also inside a message that asks a real\nquestion) are stored in long-term memory:\n\n    name       \"my name is X\", \"myself X\", \"I'm X\" / \"I am X\", \"call me X\", \"this is X\"   -> \"Name: X\"\n    role       \"I am a/an X\", \"I work as a/an X\"                                          -> \"Role: X\"\n    workplace  \"I work at/for X\", \"I work in X\"                                           -> \"Works at: X\" / \"Works in: X\"\n    preference \"I prefer X\"                                                               -> \"Prefers: X\"\n\nLook-alikes are rejected (\"I'm fine\", \"I am not sure\", \"I am looking for the policy\", \"this is great\"):\na name is 1-3 plain words, none of them a common word. The stored text still goes through the memory\nguard (no secrets, no instructions) in app/memory/store.py. Everything else a conversation says about the\nuser is learned by the per-conversation memory step (an LLM call, see services/conversation_memory.py).\n\"\"\"",
+    "source": "backend/app/services/introductions.py",
+    "page": null,
+    "score": -1.4615308046340942,
+    "file_path": "backend/app/services/introductions.py",
+    "start_line": 1,
+    "end_line": 20
+   }
+  ],
+  "answer": "The maximum number of long-term memory facts a user can have is determined by the constant `MAX_MEMORIES_PER_USER`, which is used in the `add_memory` function to check if the user has already reached the memory limit [3]. However, the exact value of `MAX_MEMORIES_PER_USER` is not provided in the context.",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/memory/store.py"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/memory/store.py",
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 109,
+    "end_line": 129
+   }
+  ],
+  "retrieval_ms": 6107.177334022708,
+  "generation_ms": 5690.818291972391,
+  "tokens": 1755
+ },
+ {
+  "id": "c19",
+  "type": "direct",
+  "config": "hybrid+rerank",
+  "question": "What text is the NO_ANSWER constant set to?",
+  "reference": "\"I don't have enough information to answer that.\"",
+  "contexts": [
+   {
+    "text": "# Once the not-yet-summarized messages pass HISTORY_MAX_TOKENS, the older ones are\n# folded into the summary and about this much of the newest stays as raw messages.\nRECENT_KEEP_TOKENS = 800\n\n# Most tokens the long-term memory facts may take in one prompt\nMEMORY_MAX_TOKENS = 500\n\nNO_ANSWER = \"I don't have enough information to answer that.\"\n\n# Ways a model says \"the context doesn't answer this\" (checked in lowercase,\n# after turning typographic apostrophes into plain ones)\nREFUSAL_PHRASES = (\n    \"don't have enough information\",\n    \"do not have enough information\",\n    \"not enough information\",\n    \"does not contain enough information\",\n    \"doesn't contain enough information\",\n    \"does not provide enough information\",\n    \"doesn't provide enough information\",\n    \"insufficient information\",\n    \"no information\",\n    \"i don't know\",\n    \"i do not know\",\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.07736561447381973,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 24,
+    "end_line": 47
+   },
+   {
+    "text": "def summary_block(summary: str) -> str:\n    \"\"\"The text added to the prompt for the older part of the conversation (\"\" if there is none).\"\"\"\n    if not summary.strip():\n        return \"\"\n    return (\n        \"Summary of the earlier conversation (background only: do not cite it \"\n        \"and do not answer from it, answer from the Context):\\n\"\n        f\"{summary.strip()}\\n\\n\"\n    )\n\n\ndef no_answer() -> GenerationResult:\n    return GenerationResult(answer=NO_ANSWER, citations=[], abstained=True)\n\n\ndef _trace_summary(events: list) -> dict:\n    \"\"\"What LangSmith shows as this step's output: the FINAL result, not thousands of token events.\"\"\"\n    for kind, value in reversed(events):\n        if kind == \"final\":\n            return {\"answer\": value.answer, \"abstained\": value.abstained, \"citations\": [c.marker for c in value.citations]}\n    return {}",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -2.995875835418701,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 180,
+    "end_line": 200
+   },
+   {
+    "text": "def _refusal_events() -> Iterator[tuple[str, object]]:\n    result = no_answer()\n    yield \"token\", result.answer\n    yield \"final\", result\n\n\ndef generate_answer(\n    question: str,\n    llm,\n    chunks: list[ScoredChunk],\n    history: list[tuple[str, str]] | None = None,\n    summary: str = \"\",\n    memories: list[str] | None = None,\n) -> GenerationResult:\n    \"\"\"\n    The whole answer at once: runs stream_answer and returns its final result.\n    Used where nobody needs the text as it is produced (the JSON /ask endpoint, the evaluation).\n    \"\"\"\n    result = None\n    for kind, value in stream_answer(question, llm, chunks, history, summary, memories):\n        if kind == \"final\":\n            result = value\n    return result",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -3.7394111156463623,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 275,
+    "end_line": 297
+   },
+   {
+    "text": "def is_refusal(answer: str) -> bool:\n    \"\"\"\n    True if the answer says the context doesn't contain the answer.\n    An answer that cites a source is a real answer, even if it mentions\n    \"not enough information\" about some other detail.\n    \"\"\"\n    if cited_numbers(answer):\n        return False\n\n    text = answer.lower().replace(\"’\", \"'\")  # curly apostrophe -> '\n    return (\n        any(phrase in text for phrase in REFUSAL_PHRASES)\n        or REFUSAL_PATTERN.search(text) is not None\n        or REFUSAL_PATTERN_SILENT_SOURCE.search(text) is not None\n    )",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -8.017434120178223,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 127,
+    "end_line": 141
+   },
+   {
+    "text": "# The same idea in many wordings: \"does not provide / contain / mention ... information\",\n# \"cannot find ... the answer\", \"doesn't specify ... details\"\nREFUSAL_PATTERN = re.compile(\n    r\"\\b(?:does not|doesn't|do not|don't|did not|didn't|cannot|can't|can not|unable to)\\s+\"\n    r\"(?:\\w+\\s+){0,2}?(?:provide|contain|include|mention|specify|have|find|say)\\b\"\n    r\"[^.\\n]{0,60}?\\b(?:information|details|answer)\\b\",\n    re.IGNORECASE,\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -8.320985794067383,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 49,
+    "end_line": 56
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "# Once the not-yet-summarized messages pass HISTORY_MAX_TOKENS, the older ones are\n# folded into the summary and about this much of the newest stays as raw messages.\nRECENT_KEEP_TOKENS = 800\n\n# Most tokens the long-term memory facts may take in one prompt\nMEMORY_MAX_TOKENS = 500\n\nNO_ANSWER = \"I don't have enough information to answer that.\"\n\n# Ways a model says \"the context doesn't answer this\" (checked in lowercase,\n# after turning typographic apostrophes into plain ones)\nREFUSAL_PHRASES = (\n    \"don't have enough information\",\n    \"do not have enough information\",\n    \"not enough information\",\n    \"does not contain enough information\",\n    \"doesn't contain enough information\",\n    \"does not provide enough information\",\n    \"doesn't provide enough information\",\n    \"insufficient information\",\n    \"no information\",\n    \"i don't know\",\n    \"i do not know\",\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.07736561447381973,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 24,
+    "end_line": 47
+   },
+   {
+    "text": "def summary_block(summary: str) -> str:\n    \"\"\"The text added to the prompt for the older part of the conversation (\"\" if there is none).\"\"\"\n    if not summary.strip():\n        return \"\"\n    return (\n        \"Summary of the earlier conversation (background only: do not cite it \"\n        \"and do not answer from it, answer from the Context):\\n\"\n        f\"{summary.strip()}\\n\\n\"\n    )\n\n\ndef no_answer() -> GenerationResult:\n    return GenerationResult(answer=NO_ANSWER, citations=[], abstained=True)\n\n\ndef _trace_summary(events: list) -> dict:\n    \"\"\"What LangSmith shows as this step's output: the FINAL result, not thousands of token events.\"\"\"\n    for kind, value in reversed(events):\n        if kind == \"final\":\n            return {\"answer\": value.answer, \"abstained\": value.abstained, \"citations\": [c.marker for c in value.citations]}\n    return {}",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -2.995875835418701,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 180,
+    "end_line": 200
+   },
+   {
+    "text": "def _refusal_events() -> Iterator[tuple[str, object]]:\n    result = no_answer()\n    yield \"token\", result.answer\n    yield \"final\", result\n\n\ndef generate_answer(\n    question: str,\n    llm,\n    chunks: list[ScoredChunk],\n    history: list[tuple[str, str]] | None = None,\n    summary: str = \"\",\n    memories: list[str] | None = None,\n) -> GenerationResult:\n    \"\"\"\n    The whole answer at once: runs stream_answer and returns its final result.\n    Used where nobody needs the text as it is produced (the JSON /ask endpoint, the evaluation).\n    \"\"\"\n    result = None\n    for kind, value in stream_answer(question, llm, chunks, history, summary, memories):\n        if kind == \"final\":\n            result = value\n    return result",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -3.7394111156463623,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 275,
+    "end_line": 297
+   },
+   {
+    "text": "def is_refusal(answer: str) -> bool:\n    \"\"\"\n    True if the answer says the context doesn't contain the answer.\n    An answer that cites a source is a real answer, even if it mentions\n    \"not enough information\" about some other detail.\n    \"\"\"\n    if cited_numbers(answer):\n        return False\n\n    text = answer.lower().replace(\"’\", \"'\")  # curly apostrophe -> '\n    return (\n        any(phrase in text for phrase in REFUSAL_PHRASES)\n        or REFUSAL_PATTERN.search(text) is not None\n        or REFUSAL_PATTERN_SILENT_SOURCE.search(text) is not None\n    )",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -8.017434120178223,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 127,
+    "end_line": 141
+   },
+   {
+    "text": "# The same idea in many wordings: \"does not provide / contain / mention ... information\",\n# \"cannot find ... the answer\", \"doesn't specify ... details\"\nREFUSAL_PATTERN = re.compile(\n    r\"\\b(?:does not|doesn't|do not|don't|did not|didn't|cannot|can't|can not|unable to)\\s+\"\n    r\"(?:\\w+\\s+){0,2}?(?:provide|contain|include|mention|specify|have|find|say)\\b\"\n    r\"[^.\\n]{0,60}?\\b(?:information|details|answer)\\b\",\n    re.IGNORECASE,\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -8.320985794067383,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 49,
+    "end_line": 56
+   }
+  ],
+  "answer": "The `NO_ANSWER` constant is set to the string `\"I don't have enough information to answer that.\"` [1].",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/generation/orchestrator.py"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/generation/orchestrator.py",
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 24,
+    "end_line": 47
+   }
+  ],
+  "retrieval_ms": 2501.8395840888843,
+  "generation_ms": 3136.5233750548214,
+  "tokens": 1166
+ },
+ {
+  "id": "c20",
+  "type": "paraphrase",
+  "config": "hybrid+rerank",
+  "question": "Why does the CORS setup not allow every website?",
+  "reference": "Only the origins listed in CORS_ORIGINS are allowed (no wildcard), so other websites cannot call the API from a user's browser.",
+  "contexts": [
+   {
+    "text": "# app/core/cors.py\n\"\"\"\nCORS: lets a browser app served from another address (for example the Vite dev server on\nhttp://localhost:5173) call this API.\n\nA browser only lets a page read responses from ANOTHER origin when the API says so with CORS headers.\nWithout them every request from the frontend is blocked by the browser, even though the API is fine.\n\nChoices made here:\n  * Only the origins listed in CORS_ORIGINS are allowed (no \"*\"), so other websites cannot call the API\n    from a user's browser.\n  * No cookies: the frontend sends its Clerk token in the Authorization header, so credentials stay off.\n  * Retry-After and X-RateLimit-* are EXPOSED. Browsers hide all non-standard response headers from\n    JavaScript unless they are listed, and the frontend needs Retry-After to show \"try again in N seconds\".\n  * An empty CORS_ORIGINS turns CORS off (the right setting when the frontend is served from the same origin).\n\"\"\"\n\nALLOWED_METHODS = [\"GET\", \"POST\", \"PATCH\", \"DELETE\", \"OPTIONS\"]\nALLOWED_HEADERS = [\"Authorization\", \"Content-Type\"]\nEXPOSED_HEADERS = [\"Retry-After\", \"X-RateLimit-Limit\", \"X-RateLimit-Reset\"]\n\n\ndef parse_origins(value: str) -> list[str]:\n    \"\"\"\"http://a.com, http://b.com/\" -> [\"http://a.com\", \"http://b.com\"] (browsers send origins without a trailing slash).\"\"\"\n    return [origin.strip().rstrip(\"/\") for origin in value.split(\",\") if origin.strip()]\n\n\ndef cors_options(cors_origins: str) -> dict | None:\n    \"\"\"Keyword arguments for Starlette's CORSMiddleware, or None when no origin is configured.\"\"\"\n    origins = parse_origins(cors_origins)\n    if not origins:\n        return None\n    return {\n        \"allow_origins\": origins,\n        \"allow_credentials\": False,\n        \"allow_methods\": ALLOWED_METHODS,\n        \"allow_headers\": ALLOWED_HEADERS,\n        \"expose_headers\": EXPOSED_HEADERS,\n        \"max_age\": 600,                      # the browser may cache a preflight answer for 10 minutes\n    }",
+    "source": "backend/app/core/cors.py",
+    "page": null,
+    "score": -0.5831061601638794,
+    "file_path": "backend/app/core/cors.py",
+    "start_line": 1,
+    "end_line": 40
+   },
+   {
+    "text": "// axios error -> ApiError\nexport function toApiError(error) {\n  if (error instanceof ApiError) return error\n\n  const response = error?.response\n  if (!response) {\n    // No answer at all: the backend is down, VITE_API_URL is wrong, or the browser blocked the call (CORS).\n    return new ApiError('Cannot reach the server. Check that the backend is running.', { code: 'network' })\n  }\n\n  const { status, data, headers } = response\n  return errorFromStatus(status, data?.detail, headers?.['retry-after'])\n}\n\n// An HTTP error status (+ the backend's `detail` and the Retry-After header) -> ApiError. Shared by axios calls and\n// the streaming chat call (fetch).\nexport function errorFromStatus(status, rawDetail, retryAfterHeader) {\n  const detail = detailText(rawDetail)\n\n  if (status === 401) return new ApiError('Your session has expired. Please sign in again.', { status, code: 'auth' })\n  if (status === 404) return new ApiError(detail || 'Not found.', { status, code: 'not_found' })\n  if (status === 413) return new ApiError('That file is too large (20 MB maximum).', { status, code: 'too_large' })\n  if (status === 422) return new ApiError(detail || 'Some of the information is not valid.', { status, code: 'validation' })\n  if (status === 429) {\n    return new ApiError(detail || 'Too many requests. Please slow down.', {\n      status,\n      code: 'rate_limited',\n      retryAfter: parseRetryAfter(retryAfterHeader),\n    })\n  }\n  if (status >= 500) return new ApiError(detail || 'The server had a problem. Please try again.', { status, code: 'server' })\n  return new ApiError(detail || `The request failed (${status}).`, { status })\n}",
+    "source": "frontend/src/api/errors.js",
+    "page": null,
+    "score": -5.630390644073486,
+    "file_path": "frontend/src/api/errors.js",
+    "start_line": 27,
+    "end_line": 59
+   },
+   {
+    "text": "// Every failed request reaches the screens as an ApiError, so each screen can show a message that is safe\n// and readable instead of dealing with axios internals.\n\nexport class ApiError extends Error {\n  constructor(message, { status = 0, retryAfter = null, code = 'error' } = {}) {\n    super(message)\n    this.name = 'ApiError'\n    this.status = status // the HTTP status; 0 means no answer at all\n    this.retryAfter = retryAfter // seconds to wait (only for a 429, from the Retry-After header)\n    this.code = code // 'network' | 'auth' | 'not_found' | 'too_large' | 'validation' | 'rate_limited' | 'server' | 'error'\n  }\n}",
+    "source": "frontend/src/api/errors.js",
+    "page": null,
+    "score": -7.240562438964844,
+    "file_path": "frontend/src/api/errors.js",
+    "start_line": 1,
+    "end_line": 12
+   },
+   {
+    "text": "import { api, getAuthToken } from './client'\nimport { ApiError, errorFromStatus } from './errors'\n\n// POST /ask/stream: the answer arrives word by word as server-sent events.\n//   event: token  data: {\"text\": \"...\"}        a piece of the answer\n//   event: done   data: <AskResponse>           once, after the turn is saved (its `answer` is the one to trust)\n//   event: error  data: {\"status\", \"detail\"}    something failed after tokens had started (nothing was saved)\n//\n// This is the one call that uses fetch: axios cannot read a response body as a stream in the browser, and the\n// browser's EventSource cannot send a POST or an Authorization header.\n// A problem BEFORE the first token is a normal HTTP error (401/404/429/503...) and is thrown as an ApiError, like\n// every axios call. Cancel with `signal` (the Stop button): an AbortError is thrown and the backend saves nothing.",
+    "source": "frontend/src/api/askStream.js",
+    "page": null,
+    "score": -8.531811714172363,
+    "file_path": "frontend/src/api/askStream.js",
+    "start_line": 1,
+    "end_line": 12
+   },
+   {
+    "text": "// The expanding circle that spreads from the point you clicked (the \"ripple\" of a Material button).\n// Call it from a pointerdown handler. The button must be `relative overflow-hidden` so the circle stays inside it.\n// The circle uses `currentColor`, so it is white on a dark button and dark on a light one, with no extra setup.\n// People who asked their system for less motion get no ripple.\nexport function ripple(button, clientX, clientY) {\n  if (!button || button.disabled) return\n  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return\n\n  const box = button.getBoundingClientRect()\n  const size = Math.max(box.width, box.height) * 2.2\n  const circle = document.createElement('span')\n  circle.className = 'ripple'\n  circle.style.width = `${size}px`\n  circle.style.height = `${size}px`\n  circle.style.left = `${clientX - box.left - size / 2}px`\n  circle.style.top = `${clientY - box.top - size / 2}px`\n  button.appendChild(circle)\n  circle.addEventListener('animationend', () => circle.remove(), { once: true })\n  setTimeout(() => circle.remove(), 1000) // safety net if the animation never reports back\n}",
+    "source": "frontend/src/lib/ripple.js",
+    "page": null,
+    "score": -8.678104400634766,
+    "file_path": "frontend/src/lib/ripple.js",
+    "start_line": 1,
+    "end_line": 20
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "# app/core/cors.py\n\"\"\"\nCORS: lets a browser app served from another address (for example the Vite dev server on\nhttp://localhost:5173) call this API.\n\nA browser only lets a page read responses from ANOTHER origin when the API says so with CORS headers.\nWithout them every request from the frontend is blocked by the browser, even though the API is fine.\n\nChoices made here:\n  * Only the origins listed in CORS_ORIGINS are allowed (no \"*\"), so other websites cannot call the API\n    from a user's browser.\n  * No cookies: the frontend sends its Clerk token in the Authorization header, so credentials stay off.\n  * Retry-After and X-RateLimit-* are EXPOSED. Browsers hide all non-standard response headers from\n    JavaScript unless they are listed, and the frontend needs Retry-After to show \"try again in N seconds\".\n  * An empty CORS_ORIGINS turns CORS off (the right setting when the frontend is served from the same origin).\n\"\"\"\n\nALLOWED_METHODS = [\"GET\", \"POST\", \"PATCH\", \"DELETE\", \"OPTIONS\"]\nALLOWED_HEADERS = [\"Authorization\", \"Content-Type\"]\nEXPOSED_HEADERS = [\"Retry-After\", \"X-RateLimit-Limit\", \"X-RateLimit-Reset\"]\n\n\ndef parse_origins(value: str) -> list[str]:\n    \"\"\"\"http://a.com, http://b.com/\" -> [\"http://a.com\", \"http://b.com\"] (browsers send origins without a trailing slash).\"\"\"\n    return [origin.strip().rstrip(\"/\") for origin in value.split(\",\") if origin.strip()]\n\n\ndef cors_options(cors_origins: str) -> dict | None:\n    \"\"\"Keyword arguments for Starlette's CORSMiddleware, or None when no origin is configured.\"\"\"\n    origins = parse_origins(cors_origins)\n    if not origins:\n        return None\n    return {\n        \"allow_origins\": origins,\n        \"allow_credentials\": False,\n        \"allow_methods\": ALLOWED_METHODS,\n        \"allow_headers\": ALLOWED_HEADERS,\n        \"expose_headers\": EXPOSED_HEADERS,\n        \"max_age\": 600,                      # the browser may cache a preflight answer for 10 minutes\n    }",
+    "source": "backend/app/core/cors.py",
+    "page": null,
+    "score": -0.5831061601638794,
+    "file_path": "backend/app/core/cors.py",
+    "start_line": 1,
+    "end_line": 40
+   },
+   {
+    "text": "// axios error -> ApiError\nexport function toApiError(error) {\n  if (error instanceof ApiError) return error\n\n  const response = error?.response\n  if (!response) {\n    // No answer at all: the backend is down, VITE_API_URL is wrong, or the browser blocked the call (CORS).\n    return new ApiError('Cannot reach the server. Check that the backend is running.', { code: 'network' })\n  }\n\n  const { status, data, headers } = response\n  return errorFromStatus(status, data?.detail, headers?.['retry-after'])\n}\n\n// An HTTP error status (+ the backend's `detail` and the Retry-After header) -> ApiError. Shared by axios calls and\n// the streaming chat call (fetch).\nexport function errorFromStatus(status, rawDetail, retryAfterHeader) {\n  const detail = detailText(rawDetail)\n\n  if (status === 401) return new ApiError('Your session has expired. Please sign in again.', { status, code: 'auth' })\n  if (status === 404) return new ApiError(detail || 'Not found.', { status, code: 'not_found' })\n  if (status === 413) return new ApiError('That file is too large (20 MB maximum).', { status, code: 'too_large' })\n  if (status === 422) return new ApiError(detail || 'Some of the information is not valid.', { status, code: 'validation' })\n  if (status === 429) {\n    return new ApiError(detail || 'Too many requests. Please slow down.', {\n      status,\n      code: 'rate_limited',\n      retryAfter: parseRetryAfter(retryAfterHeader),\n    })\n  }\n  if (status >= 500) return new ApiError(detail || 'The server had a problem. Please try again.', { status, code: 'server' })\n  return new ApiError(detail || `The request failed (${status}).`, { status })\n}",
+    "source": "frontend/src/api/errors.js",
+    "page": null,
+    "score": -5.630390644073486,
+    "file_path": "frontend/src/api/errors.js",
+    "start_line": 27,
+    "end_line": 59
+   },
+   {
+    "text": "// Every failed request reaches the screens as an ApiError, so each screen can show a message that is safe\n// and readable instead of dealing with axios internals.\n\nexport class ApiError extends Error {\n  constructor(message, { status = 0, retryAfter = null, code = 'error' } = {}) {\n    super(message)\n    this.name = 'ApiError'\n    this.status = status // the HTTP status; 0 means no answer at all\n    this.retryAfter = retryAfter // seconds to wait (only for a 429, from the Retry-After header)\n    this.code = code // 'network' | 'auth' | 'not_found' | 'too_large' | 'validation' | 'rate_limited' | 'server' | 'error'\n  }\n}",
+    "source": "frontend/src/api/errors.js",
+    "page": null,
+    "score": -7.240562438964844,
+    "file_path": "frontend/src/api/errors.js",
+    "start_line": 1,
+    "end_line": 12
+   },
+   {
+    "text": "import { api, getAuthToken } from './client'\nimport { ApiError, errorFromStatus } from './errors'\n\n// POST /ask/stream: the answer arrives word by word as server-sent events.\n//   event: token  data: {\"text\": \"...\"}        a piece of the answer\n//   event: done   data: <AskResponse>           once, after the turn is saved (its `answer` is the one to trust)\n//   event: error  data: {\"status\", \"detail\"}    something failed after tokens had started (nothing was saved)\n//\n// This is the one call that uses fetch: axios cannot read a response body as a stream in the browser, and the\n// browser's EventSource cannot send a POST or an Authorization header.\n// A problem BEFORE the first token is a normal HTTP error (401/404/429/503...) and is thrown as an ApiError, like\n// every axios call. Cancel with `signal` (the Stop button): an AbortError is thrown and the backend saves nothing.",
+    "source": "frontend/src/api/askStream.js",
+    "page": null,
+    "score": -8.531811714172363,
+    "file_path": "frontend/src/api/askStream.js",
+    "start_line": 1,
+    "end_line": 12
+   },
+   {
+    "text": "// The expanding circle that spreads from the point you clicked (the \"ripple\" of a Material button).\n// Call it from a pointerdown handler. The button must be `relative overflow-hidden` so the circle stays inside it.\n// The circle uses `currentColor`, so it is white on a dark button and dark on a light one, with no extra setup.\n// People who asked their system for less motion get no ripple.\nexport function ripple(button, clientX, clientY) {\n  if (!button || button.disabled) return\n  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return\n\n  const box = button.getBoundingClientRect()\n  const size = Math.max(box.width, box.height) * 2.2\n  const circle = document.createElement('span')\n  circle.className = 'ripple'\n  circle.style.width = `${size}px`\n  circle.style.height = `${size}px`\n  circle.style.left = `${clientX - box.left - size / 2}px`\n  circle.style.top = `${clientY - box.top - size / 2}px`\n  button.appendChild(circle)\n  circle.addEventListener('animationend', () => circle.remove(), { once: true })\n  setTimeout(() => circle.remove(), 1000) // safety net if the animation never reports back\n}",
+    "source": "frontend/src/lib/ripple.js",
+    "page": null,
+    "score": -8.678104400634766,
+    "file_path": "frontend/src/lib/ripple.js",
+    "start_line": 1,
+    "end_line": 20
+   }
+  ],
+  "answer": "The CORS setup does not allow every website because it is configured to only permit the origins listed in the `CORS_ORIGINS` setting [1]. This means that only the specific websites explicitly mentioned in this list are allowed to make requests to the API. Allowing every website (using a wildcard like `*`) would pose a security risk, as it would enable any website to access the API, which could lead to potential misuse or attacks. Therefore, the setup restricts access to trusted origins only.",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/core/cors.py"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/core/cors.py",
+    "file_path": "backend/app/core/cors.py",
+    "start_line": 1,
+    "end_line": 40
+   }
+  ],
+  "retrieval_ms": 2018.6663750791922,
+  "generation_ms": 6896.768916980363,
+  "tokens": 1938
+ },
+ {
+  "id": "c21",
+  "type": "paraphrase",
+  "config": "hybrid+rerank",
+  "question": "What happens if a user cancels an upload at the very last moment, after the file already arrived?",
+  "reference": "The upload is undone by deleting the document, unless it was an older document (a duplicate).",
+  "contexts": [
+   {
+    "text": "  const remove = useCallback((key) => setItems((all) => all.filter((item) => item.key !== key)), [])\n\n  const upload = useCallback(\n    async (key, file) => {\n      if (cancelled.current.has(key)) return // removed while waiting in the queue\n      // The backend answers a repeated file with the EXISTING document, so note which ids you already had.\n      // (Comparing ids, not timestamps: no dependence on clocks or time zones.) If the list fails, just skip the hint.\n      let known = null\n      try {\n        known = new Set((await listDocuments()).map((d) => d.id))\n      } catch {\n        /* no duplicate hint this time */\n      }\n      const controller = new AbortController()\n      controllers.current.set(key, controller)\n      try {\n        const conversationId = await getConversationId()\n        if (cancelled.current.has(key)) return\n        const doc = await uploadDocument(file, {\n          conversationId,\n          signal: controller.signal,\n          onProgress: (progress) => patch(key, { progress }),\n        })\n        const duplicate = known?.has(doc.id) ?? false\n        if (cancelled.current.has(key)) {\n          // removed in the last moment, after the bytes had already arrived: undo it (unless it was an older document)\n          if (!duplicate) deleteDocument(doc.id).catch(() => {})\n          return\n        }\n        patch(key, { status: doc.status, progress: 1, documentId: doc.id, failureReason: doc.failure_reason, duplicate })\n      } catch (error) {\n        if (controller.signal.aborted || cancelled.current.has(key)) return // cancelled by the user\n        const message =\n          error.code === 'rate_limited' && error.retryAfter\n            ? `Too many uploads. Try again in ${formatWait(error.retryAfter)}.`\n            : error.message || 'The upload failed.'\n        patch(key, { status: 'error', error: message })\n      } finally {\n        controllers.current.delete(key)\n      }\n    },\n    [patch, getConversationId],\n  )",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 6.383068561553955,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 33,
+    "end_line": 75
+   },
+   {
+    "text": "  // Opening a saved chat: its documents, shown like finished uploads (or still processing / failed).\n  const showExisting = useCallback((documents) => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems(\n      documents.map((d) => ({\n        key: `doc-${d.id}`,\n        name: d.filename,\n        size: d.file_size,\n        status: d.status,\n        progress: 1,\n        documentId: d.id,\n        failureReason: d.failure_reason,\n      })),\n    )\n  }, [])\n\n  // A new chat: an empty list. Uploads still being sent finish in the background and stay in the library.\n  const reset = useCallback(() => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems([])\n  }, [])",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": -0.12512531876564026,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 101,
+    "end_line": 121
+   },
+   {
+    "text": "import { useCallback, useEffect, useRef, useState } from 'react'\nimport { deleteDocument, getDocument, listDocuments, uploadDocument } from '../../api/documents'\nimport { IN_PROGRESS, validateFile } from '../../lib/files'\n\nconst POLL_MS = 2500 // how often a processing document is checked\n\n// The files being added from the question box. Each item:\n//   { key, name, size, status, progress, error, documentId, failureReason, duplicate }\n// status: 'uploading' (bytes going up) -> the document's own status 'pending' | 'processing' | 'ready' | 'failed',\n//         or 'rejected' (refused before upload) / 'error' (the upload itself failed).\n// Files upload ONE AT A TIME (a queue), so a big batch does not burst the backend's hourly upload limit at once and\n// every chip gets a clear result. While anything is pending/processing it is re-checked every 2.5 s. A finished file\n// stays in the list (shown as a plain name chip).\n// discard(key) = the chip's X: it DELETES the document from the library (or cancels an upload that is queued or still\n// sending). reset() = a new chat: the list starts empty again (documents stay in the library).\n// getConversationId(): async, returns the id of the conversation the files belong to (ChatLayout creates it on the\n// first upload of a new chat). Every upload is attached to it.\n// mode ('docs' | 'code', CODEBASE-FEATURE): the chat's mode decides which files are accepted before anything is uploaded.",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": -0.12738966941833496,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 1,
+    "end_line": 18
+   },
+   {
+    "text": "MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB for version 1\n\n# create document\nasync def create_document(\n    db: Session,\n    user: User,\n    file: UploadFile,\n    conversation_id: UUID | None = None,\n) -> Document:\n    \"\"\"\n    Saves an upload (or returns the user's existing copy of the same file) and, when conversation_id is given,\n    attaches it to that conversation: questions asked there search only its documents. The conversation must be\n    the user's own (404 otherwise), checked before the file is read.\n    \"\"\"\n    from app.services.conversations import find_user_conversation, link_document\n\n    conversation = None\n    if conversation_id is not None:\n        try:\n            conversation = find_user_conversation(db, user.id, conversation_id)\n        except LookupError:\n            raise HTTPException(status_code=404, detail=\"Conversation not found\")\n\n    # CODEBASE-FEATURE (S12): the chat's mode decides which files it accepts. Checked twice: on the type of the\n    # incoming file BEFORE its bytes are read, and on the type of the document actually being linked (an upload of\n    # bytes the user already has links their EXISTING document, which keeps its own name and type).\n    if conversation is not None and file.filename:\n        incoming = resolve_mime_type(file.content_type, file.filename)\n        refusal = mode_refusal(conversation.mode, incoming) if incoming in ALLOWED_MIME_TYPES else None\n        if refusal:\n            raise HTTPException(status_code=400, detail=refusal)\n\n    document, created = await _save_document(db, user, file)\n    if conversation is not None:\n        refusal = mode_refusal(conversation.mode, document.mime_type)\n        if refusal:\n            raise HTTPException(status_code=400, detail=refusal)\n        link_document(db, conversation.id, document.id, uploaded_here=created)   # links use the internal id\n    return document",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": -0.8171472549438477,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 90,
+    "end_line": 128
+   },
+   {
+    "text": "  // The chip's X.\n  const discard = useCallback(\n    async (key) => {\n      const item = itemsRef.current.find((i) => i.key === key)\n      if (!item) return\n      if (!item.documentId) {\n        // never reached the library (refused, failed to upload) or still on its way: cancel and forget it\n        cancelled.current.add(key)\n        controllers.current.get(key)?.abort()\n        remove(key)\n        return\n      }\n      patch(key, { status: 'deleting' })\n      try {\n        await deleteDocument(item.documentId)\n        remove(key)\n      } catch (error) {\n        if (error.code === 'not_found') remove(key)\n        else patch(key, { status: 'error', error: `Could not remove it: ${error.message}` })\n      }\n    },\n    [patch, remove],\n  )",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": -1.0323989391326904,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 77,
+    "end_line": 99
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "  const remove = useCallback((key) => setItems((all) => all.filter((item) => item.key !== key)), [])\n\n  const upload = useCallback(\n    async (key, file) => {\n      if (cancelled.current.has(key)) return // removed while waiting in the queue\n      // The backend answers a repeated file with the EXISTING document, so note which ids you already had.\n      // (Comparing ids, not timestamps: no dependence on clocks or time zones.) If the list fails, just skip the hint.\n      let known = null\n      try {\n        known = new Set((await listDocuments()).map((d) => d.id))\n      } catch {\n        /* no duplicate hint this time */\n      }\n      const controller = new AbortController()\n      controllers.current.set(key, controller)\n      try {\n        const conversationId = await getConversationId()\n        if (cancelled.current.has(key)) return\n        const doc = await uploadDocument(file, {\n          conversationId,\n          signal: controller.signal,\n          onProgress: (progress) => patch(key, { progress }),\n        })\n        const duplicate = known?.has(doc.id) ?? false\n        if (cancelled.current.has(key)) {\n          // removed in the last moment, after the bytes had already arrived: undo it (unless it was an older document)\n          if (!duplicate) deleteDocument(doc.id).catch(() => {})\n          return\n        }\n        patch(key, { status: doc.status, progress: 1, documentId: doc.id, failureReason: doc.failure_reason, duplicate })\n      } catch (error) {\n        if (controller.signal.aborted || cancelled.current.has(key)) return // cancelled by the user\n        const message =\n          error.code === 'rate_limited' && error.retryAfter\n            ? `Too many uploads. Try again in ${formatWait(error.retryAfter)}.`\n            : error.message || 'The upload failed.'\n        patch(key, { status: 'error', error: message })\n      } finally {\n        controllers.current.delete(key)\n      }\n    },\n    [patch, getConversationId],\n  )",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 6.383068561553955,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 33,
+    "end_line": 75
+   },
+   {
+    "text": "  // Opening a saved chat: its documents, shown like finished uploads (or still processing / failed).\n  const showExisting = useCallback((documents) => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems(\n      documents.map((d) => ({\n        key: `doc-${d.id}`,\n        name: d.filename,\n        size: d.file_size,\n        status: d.status,\n        progress: 1,\n        documentId: d.id,\n        failureReason: d.failure_reason,\n      })),\n    )\n  }, [])\n\n  // A new chat: an empty list. Uploads still being sent finish in the background and stay in the library.\n  const reset = useCallback(() => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems([])\n  }, [])",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": -0.12512531876564026,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 101,
+    "end_line": 121
+   },
+   {
+    "text": "import { useCallback, useEffect, useRef, useState } from 'react'\nimport { deleteDocument, getDocument, listDocuments, uploadDocument } from '../../api/documents'\nimport { IN_PROGRESS, validateFile } from '../../lib/files'\n\nconst POLL_MS = 2500 // how often a processing document is checked\n\n// The files being added from the question box. Each item:\n//   { key, name, size, status, progress, error, documentId, failureReason, duplicate }\n// status: 'uploading' (bytes going up) -> the document's own status 'pending' | 'processing' | 'ready' | 'failed',\n//         or 'rejected' (refused before upload) / 'error' (the upload itself failed).\n// Files upload ONE AT A TIME (a queue), so a big batch does not burst the backend's hourly upload limit at once and\n// every chip gets a clear result. While anything is pending/processing it is re-checked every 2.5 s. A finished file\n// stays in the list (shown as a plain name chip).\n// discard(key) = the chip's X: it DELETES the document from the library (or cancels an upload that is queued or still\n// sending). reset() = a new chat: the list starts empty again (documents stay in the library).\n// getConversationId(): async, returns the id of the conversation the files belong to (ChatLayout creates it on the\n// first upload of a new chat). Every upload is attached to it.\n// mode ('docs' | 'code', CODEBASE-FEATURE): the chat's mode decides which files are accepted before anything is uploaded.",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": -0.12738966941833496,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 1,
+    "end_line": 18
+   },
+   {
+    "text": "MAX_FILE_SIZE = 20 * 1024 * 1024  # 20 MB for version 1\n\n# create document\nasync def create_document(\n    db: Session,\n    user: User,\n    file: UploadFile,\n    conversation_id: UUID | None = None,\n) -> Document:\n    \"\"\"\n    Saves an upload (or returns the user's existing copy of the same file) and, when conversation_id is given,\n    attaches it to that conversation: questions asked there search only its documents. The conversation must be\n    the user's own (404 otherwise), checked before the file is read.\n    \"\"\"\n    from app.services.conversations import find_user_conversation, link_document\n\n    conversation = None\n    if conversation_id is not None:\n        try:\n            conversation = find_user_conversation(db, user.id, conversation_id)\n        except LookupError:\n            raise HTTPException(status_code=404, detail=\"Conversation not found\")\n\n    # CODEBASE-FEATURE (S12): the chat's mode decides which files it accepts. Checked twice: on the type of the\n    # incoming file BEFORE its bytes are read, and on the type of the document actually being linked (an upload of\n    # bytes the user already has links their EXISTING document, which keeps its own name and type).\n    if conversation is not None and file.filename:\n        incoming = resolve_mime_type(file.content_type, file.filename)\n        refusal = mode_refusal(conversation.mode, incoming) if incoming in ALLOWED_MIME_TYPES else None\n        if refusal:\n            raise HTTPException(status_code=400, detail=refusal)\n\n    document, created = await _save_document(db, user, file)\n    if conversation is not None:\n        refusal = mode_refusal(conversation.mode, document.mime_type)\n        if refusal:\n            raise HTTPException(status_code=400, detail=refusal)\n        link_document(db, conversation.id, document.id, uploaded_here=created)   # links use the internal id\n    return document",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": -0.8171472549438477,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 90,
+    "end_line": 128
+   },
+   {
+    "text": "  // The chip's X.\n  const discard = useCallback(\n    async (key) => {\n      const item = itemsRef.current.find((i) => i.key === key)\n      if (!item) return\n      if (!item.documentId) {\n        // never reached the library (refused, failed to upload) or still on its way: cancel and forget it\n        cancelled.current.add(key)\n        controllers.current.get(key)?.abort()\n        remove(key)\n        return\n      }\n      patch(key, { status: 'deleting' })\n      try {\n        await deleteDocument(item.documentId)\n        remove(key)\n      } catch (error) {\n        if (error.code === 'not_found') remove(key)\n        else patch(key, { status: 'error', error: `Could not remove it: ${error.message}` })\n      }\n    },\n    [patch, remove],\n  )",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": -1.0323989391326904,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 77,
+    "end_line": 99
+   }
+  ],
+  "answer": "If a user cancels an upload at the very last moment, after the file already arrived, the system will attempt to undo the upload by deleting the document from the library. This is handled in the `upload` function [1]. \n\nSpecifically, after the file has been uploaded and the document is created, if the upload is cancelled (e.g., by the user), the code checks if the document was not a duplicate. If it wasn't a duplicate, it calls `deleteDocument(doc.id)` to remove the document from the library. If the deletion fails (e.g., the document is not found), it catches the error and does not attempt to delete it again. \n\nThis ensures that the document is removed from the library if the upload was cancelled after the file had already been received, preventing it from being stored unnecessarily.",
+  "abstained": false,
+  "cited_sources": [
+   "frontend/src/features/documents/useUploads.js"
+  ],
+  "cited": [
+   {
+    "source": "frontend/src/features/documents/useUploads.js",
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 33,
+    "end_line": 75
+   }
+  ],
+  "retrieval_ms": 2899.2705000564456,
+  "generation_ms": 11803.200082969852,
+  "tokens": 2019
+ },
+ {
+  "id": "c22",
+  "type": "distractor",
+  "config": "hybrid+rerank",
+  "question": "Which function builds the filter that restricts a search to certain documents?",
+  "reference": "build_qdrant_filter in retrieval/filters.py, which adds a document_id condition when document_ids is given.",
+  "contexts": [
+   {
+    "text": "    config = retrieval_config or RetrievalConfig()\n\n    # step 1 + 2: rewrite the question and make query variants (only if we have an LLM)\n    rewritten_query = question\n    variants = [question]\n    if llm is not None:\n        rewritten_query = rewrite_question(llm, question, history)\n        if config.num_query_variants > 0:\n            variants = make_query_variants(llm, rewritten_query, config.num_query_variants)\n        else:\n            variants = [rewritten_query]   # no paraphrase call (the default)\n\n    # step 3: hybrid search for each variant, always restricted to this user's chunks\n    qdrant_filter = build_qdrant_filter(\n        doc_type=doc_type,\n        uploaded_by=str(user_id),\n        document_ids=document_ids,\n    )",
+    "source": "backend/app/retrieval/orchestrator.py",
+    "page": null,
+    "score": 0.6160650253295898,
+    "file_path": "backend/app/retrieval/orchestrator.py",
+    "start_line": 86,
+    "end_line": 103
+   },
+   {
+    "text": "# app/retrieval/filters.py\n\nfrom qdrant_client.http.models import Filter, FieldCondition, MatchValue, MatchAny, DatetimeRange\n\nfrom app.ingestion.embedding.vector_store import payload_key\n\n\ndef build_qdrant_filter(\n    doc_type: str | None = None,\n    uploaded_by: str | None = None,\n    created_after: str | None = None,\n    created_before: str | None = None,\n    document_ids: list[str] | None = None,\n) -> Filter | None:\n    \"\"\"\n    Builds a Qdrant Filter from user-facing retrieval parameters,\n    using the payload fields indexed in Phase 3 (doc_type, uploaded_by,\n    created_at). Returns None if no filters are given — callers should\n    skip passing a filter entirely rather than pass an empty one.\n    \"\"\"\n    conditions = []\n\n    if doc_type:\n        conditions.append(FieldCondition(key=payload_key(\"doc_type\"), match=MatchValue(value=doc_type)))\n\n    if uploaded_by:\n        conditions.append(FieldCondition(key=payload_key(\"uploaded_by\"), match=MatchValue(value=uploaded_by)))\n\n    # Only search inside these documents (ids are stored as strings in the payload)\n    if document_ids:\n        conditions.append(FieldCondition(key=payload_key(\"document_id\"), match=MatchAny(any=document_ids)))\n\n    if created_after or created_before:\n        conditions.append(\n            FieldCondition(\n                key=payload_key(\"created_at\"),\n                range=DatetimeRange(gte=created_after, lte=created_before),\n            )\n        )\n\n    if not conditions:\n        return None\n\n    return Filter(must=conditions)",
+    "source": "backend/app/retrieval/filters.py",
+    "page": null,
+    "score": -4.168327808380127,
+    "file_path": "backend/app/retrieval/filters.py",
+    "start_line": 1,
+    "end_line": 44
+   },
+   {
+    "text": "  // keep checking documents that are still being processed\n  const waiting = items.filter((item) => IN_PROGRESS.has(item.status) && item.documentId)\n  const waitingIds = waiting.map((item) => `${item.key}:${item.documentId}`).join(',')\n  useEffect(() => {\n    if (!waitingIds) return\n    const timer = setInterval(async () => {\n      for (const pair of waitingIds.split(',')) {\n        const [key, id] = pair.split(':')\n        try {\n          const doc = await getDocument(id)\n          if (!IN_PROGRESS.has(doc.status)) {\n            patch(key, { status: doc.status, failureReason: doc.failure_reason })\n              } else {\n            patch(key, { status: doc.status })\n          }\n        } catch (error) {\n          if (error.code === 'not_found') patch(key, { status: 'error', error: 'This document was deleted.' })\n          // other errors (a blip in the network): try again on the next tick\n        }\n      }\n    }, POLL_MS)\n    return () => clearInterval(timer)\n  }, [waitingIds, patch])\n\n  return { items, addFiles, discard, reset, showExisting }\n}",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": -5.614981651306152,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 138,
+    "end_line": 163
+   },
+   {
+    "text": "def stream_answer(\n    question: str,\n    llm,\n    chunks: list[ScoredChunk],\n    history: list[tuple[str, str]] | None = None,\n    summary: str = \"\",\n    memories: list[str] | None = None,\n) -> Iterator[tuple[str, object]]:\n    \"\"\"\n    The answer, piece by piece. Yields (\"token\", text) for every piece the model produces,\n    then exactly one (\"final\", GenerationResult).\n\n    The final result is the one to trust: refusal detection and the citation filter need the\n    COMPLETE text, so they run at the end. If the model refuses or answers nothing, the tokens\n    already streamed are only a preview and the final answer replaces them.\n\n    If there is nothing to answer from, the LLM is not called at all (it could only guess).\n    `history` is the recent conversation; `summary` covers the older part;\n    `memories` are long-term facts about the user from earlier conversations.\n    Both are background only: the answer still comes from the retrieved context.\n    \"\"\"\n    if not chunks:\n        yield from _refusal_events()\n        return\n\n    augmented = get_context_builder().build(chunks)\n    if augmented.chunks_used == 0:\n        logger.warning(\"All %d retrieved chunks are bigger than the context budget\", len(chunks))\n        yield from _refusal_events()\n        return\n\n    chain = build_generation_chain(llm)\n    pieces = []\n    for piece in chain.stream(\n        {\n            \"context\": augmented.prompt_context,\n            \"question\": question,\n            \"history\": to_chat_messages(history or []),\n            \"summary_block\": summary_block(summary),\n            \"memory_block\": memory_block(memories or []),\n        }\n    ):\n        if piece:\n            pieces.append(piece)\n            yield \"token\", piece\n\n    answer = \"\".join(pieces)\n\n    if not answer.strip():\n        logger.warning(\"The model returned an empty answer\")\n        yield from _refusal_events()\n        return\n\n    if is_refusal(answer):\n        yield \"final\", GenerationResult(answer=answer, citations=[], abstained=True)\n        return\n\n    yield \"final\", GenerationResult(\n        answer=answer,\n        citations=only_cited(augmented.citations, answer),\n        abstained=False,\n    )",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -5.8603386878967285,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 211,
+    "end_line": 272
+   },
+   {
+    "text": "def _find_user_document_by_hash(db: Session, user_id: int, document_hash: str) -> Document | None:\n    return (\n        db.query(Document)\n        .filter(Document.user_id == user_id, Document.document_hash == document_hash)\n        .first()\n    )\n\n\n#get all documents\ndef get_user_documents(\n    db: Session,\n    user: User,\n) -> list[Document]:\n\n    documents = (\n        db.query(Document)\n        .filter(Document.user_id == user.id)\n        .order_by(Document.created_at.desc())\n        .all()\n    )\n\n    return documents\n\n#get single document\ndef get_user_document(\n    db: Session,\n    user: User,\n    document_id: int,\n) -> Document:\n\n    document = (\n        db.query(Document)\n        .filter(\n            Document.id == document_id,\n            Document.user_id == user.id,\n        )\n        .first()\n    )\n\n    if not document:\n        raise HTTPException(\n            status_code=404,\n            detail=\"Document not found\",\n        )\n\n    return document",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": -5.924613952636719,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 231,
+    "end_line": 276
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "    config = retrieval_config or RetrievalConfig()\n\n    # step 1 + 2: rewrite the question and make query variants (only if we have an LLM)\n    rewritten_query = question\n    variants = [question]\n    if llm is not None:\n        rewritten_query = rewrite_question(llm, question, history)\n        if config.num_query_variants > 0:\n            variants = make_query_variants(llm, rewritten_query, config.num_query_variants)\n        else:\n            variants = [rewritten_query]   # no paraphrase call (the default)\n\n    # step 3: hybrid search for each variant, always restricted to this user's chunks\n    qdrant_filter = build_qdrant_filter(\n        doc_type=doc_type,\n        uploaded_by=str(user_id),\n        document_ids=document_ids,\n    )",
+    "source": "backend/app/retrieval/orchestrator.py",
+    "page": null,
+    "score": 0.6160650253295898,
+    "file_path": "backend/app/retrieval/orchestrator.py",
+    "start_line": 86,
+    "end_line": 103
+   },
+   {
+    "text": "# app/retrieval/filters.py\n\nfrom qdrant_client.http.models import Filter, FieldCondition, MatchValue, MatchAny, DatetimeRange\n\nfrom app.ingestion.embedding.vector_store import payload_key\n\n\ndef build_qdrant_filter(\n    doc_type: str | None = None,\n    uploaded_by: str | None = None,\n    created_after: str | None = None,\n    created_before: str | None = None,\n    document_ids: list[str] | None = None,\n) -> Filter | None:\n    \"\"\"\n    Builds a Qdrant Filter from user-facing retrieval parameters,\n    using the payload fields indexed in Phase 3 (doc_type, uploaded_by,\n    created_at). Returns None if no filters are given — callers should\n    skip passing a filter entirely rather than pass an empty one.\n    \"\"\"\n    conditions = []\n\n    if doc_type:\n        conditions.append(FieldCondition(key=payload_key(\"doc_type\"), match=MatchValue(value=doc_type)))\n\n    if uploaded_by:\n        conditions.append(FieldCondition(key=payload_key(\"uploaded_by\"), match=MatchValue(value=uploaded_by)))\n\n    # Only search inside these documents (ids are stored as strings in the payload)\n    if document_ids:\n        conditions.append(FieldCondition(key=payload_key(\"document_id\"), match=MatchAny(any=document_ids)))\n\n    if created_after or created_before:\n        conditions.append(\n            FieldCondition(\n                key=payload_key(\"created_at\"),\n                range=DatetimeRange(gte=created_after, lte=created_before),\n            )\n        )\n\n    if not conditions:\n        return None\n\n    return Filter(must=conditions)",
+    "source": "backend/app/retrieval/filters.py",
+    "page": null,
+    "score": -4.168327808380127,
+    "file_path": "backend/app/retrieval/filters.py",
+    "start_line": 1,
+    "end_line": 44
+   },
+   {
+    "text": "  // keep checking documents that are still being processed\n  const waiting = items.filter((item) => IN_PROGRESS.has(item.status) && item.documentId)\n  const waitingIds = waiting.map((item) => `${item.key}:${item.documentId}`).join(',')\n  useEffect(() => {\n    if (!waitingIds) return\n    const timer = setInterval(async () => {\n      for (const pair of waitingIds.split(',')) {\n        const [key, id] = pair.split(':')\n        try {\n          const doc = await getDocument(id)\n          if (!IN_PROGRESS.has(doc.status)) {\n            patch(key, { status: doc.status, failureReason: doc.failure_reason })\n              } else {\n            patch(key, { status: doc.status })\n          }\n        } catch (error) {\n          if (error.code === 'not_found') patch(key, { status: 'error', error: 'This document was deleted.' })\n          // other errors (a blip in the network): try again on the next tick\n        }\n      }\n    }, POLL_MS)\n    return () => clearInterval(timer)\n  }, [waitingIds, patch])\n\n  return { items, addFiles, discard, reset, showExisting }\n}",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": -5.614981651306152,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 138,
+    "end_line": 163
+   },
+   {
+    "text": "def stream_answer(\n    question: str,\n    llm,\n    chunks: list[ScoredChunk],\n    history: list[tuple[str, str]] | None = None,\n    summary: str = \"\",\n    memories: list[str] | None = None,\n) -> Iterator[tuple[str, object]]:\n    \"\"\"\n    The answer, piece by piece. Yields (\"token\", text) for every piece the model produces,\n    then exactly one (\"final\", GenerationResult).\n\n    The final result is the one to trust: refusal detection and the citation filter need the\n    COMPLETE text, so they run at the end. If the model refuses or answers nothing, the tokens\n    already streamed are only a preview and the final answer replaces them.\n\n    If there is nothing to answer from, the LLM is not called at all (it could only guess).\n    `history` is the recent conversation; `summary` covers the older part;\n    `memories` are long-term facts about the user from earlier conversations.\n    Both are background only: the answer still comes from the retrieved context.\n    \"\"\"\n    if not chunks:\n        yield from _refusal_events()\n        return\n\n    augmented = get_context_builder().build(chunks)\n    if augmented.chunks_used == 0:\n        logger.warning(\"All %d retrieved chunks are bigger than the context budget\", len(chunks))\n        yield from _refusal_events()\n        return\n\n    chain = build_generation_chain(llm)\n    pieces = []\n    for piece in chain.stream(\n        {\n            \"context\": augmented.prompt_context,\n            \"question\": question,\n            \"history\": to_chat_messages(history or []),\n            \"summary_block\": summary_block(summary),\n            \"memory_block\": memory_block(memories or []),\n        }\n    ):\n        if piece:\n            pieces.append(piece)\n            yield \"token\", piece\n\n    answer = \"\".join(pieces)\n\n    if not answer.strip():\n        logger.warning(\"The model returned an empty answer\")\n        yield from _refusal_events()\n        return\n\n    if is_refusal(answer):\n        yield \"final\", GenerationResult(answer=answer, citations=[], abstained=True)\n        return\n\n    yield \"final\", GenerationResult(\n        answer=answer,\n        citations=only_cited(augmented.citations, answer),\n        abstained=False,\n    )",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -5.8603386878967285,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 211,
+    "end_line": 272
+   },
+   {
+    "text": "def _find_user_document_by_hash(db: Session, user_id: int, document_hash: str) -> Document | None:\n    return (\n        db.query(Document)\n        .filter(Document.user_id == user_id, Document.document_hash == document_hash)\n        .first()\n    )\n\n\n#get all documents\ndef get_user_documents(\n    db: Session,\n    user: User,\n) -> list[Document]:\n\n    documents = (\n        db.query(Document)\n        .filter(Document.user_id == user.id)\n        .order_by(Document.created_at.desc())\n        .all()\n    )\n\n    return documents\n\n#get single document\ndef get_user_document(\n    db: Session,\n    user: User,\n    document_id: int,\n) -> Document:\n\n    document = (\n        db.query(Document)\n        .filter(\n            Document.id == document_id,\n            Document.user_id == user.id,\n        )\n        .first()\n    )\n\n    if not document:\n        raise HTTPException(\n            status_code=404,\n            detail=\"Document not found\",\n        )\n\n    return document",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": -5.924613952636719,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 231,
+    "end_line": 276
+   }
+  ],
+  "answer": "The function that builds the filter to restrict a search to certain documents is `build_qdrant_filter` [2]. This function constructs a Qdrant filter based on parameters such as `doc_type`, `uploaded_by`, `document_ids`, and date ranges, and returns a `Filter` object that can be used to restrict searches.",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/retrieval/filters.py"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/retrieval/filters.py",
+    "file_path": "backend/app/retrieval/filters.py",
+    "start_line": 1,
+    "end_line": 44
+   }
+  ],
+  "retrieval_ms": 2853.7061670795083,
+  "generation_ms": 7146.5492089046165,
+  "tokens": 1794
+ },
+ {
+  "id": "c23",
+  "type": "multi",
+  "config": "hybrid+rerank",
+  "question": "After how long is an empty chat treated as abandoned, and what is removed with it?",
+  "reference": "After 2 hours (ABANDONED_AFTER); the empty conversation is deleted together with the documents that were uploaded only into it.",
+  "contexts": [
+   {
+    "text": "import logging\nfrom datetime import datetime, timedelta\nfrom uuid import UUID\n\nfrom fastapi import HTTPException\nfrom sqlalchemy import exists, func\nfrom sqlalchemy.dialects.postgresql import insert\nfrom sqlalchemy.orm import Session, aliased\n\nfrom app.db.models.conversation import Conversation\nfrom app.db.models.conversation_documents import ConversationDocument\nfrom app.db.models.documents import Document\nfrom app.db.models.messages import Message\nfrom app.db.models.user import User\nfrom app.schemas.conversation import ConversationDetailOut, ConversationOut, MessageOut\n\nlogger = logging.getLogger(__name__)\n\n# An empty chat (no message at all) older than this is treated as abandoned and removed with the documents that\n# were uploaded only into it. The frontend discards an empty chat at once when you leave it; this is the safety net\n# for a closed tab or a crashed browser.\nABANDONED_AFTER = timedelta(hours=2)",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": 4.33767032623291,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 1,
+    "end_line": 22
+   },
+   {
+    "text": "def sweep_abandoned_conversations(db: Session, user: User, now: datetime | None = None) -> int:\n    \"\"\"Removes the user's empty conversations older than ABANDONED_AFTER. Never fails the caller; returns the count.\"\"\"\n    cutoff = (now or datetime.utcnow()) - ABANDONED_AFTER\n    stale = (\n        db.query(Conversation)\n        .filter(\n            Conversation.user_id == user.id,\n            Conversation.created_at < cutoff,\n            ~exists().where(Message.conversation_id == Conversation.id),\n        )\n        .all()\n    )\n    removed = 0\n    for conversation in stale:\n        try:\n            _remove_empty(db, user, conversation)\n            removed += 1\n        except Exception:\n            db.rollback()\n            logger.warning(\"Could not remove abandoned conversation %s; will retry later\", conversation.id, exc_info=True)\n    return removed",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": -1.3549330234527588,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 226,
+    "end_line": 246
+   },
+   {
+    "text": "def create_conversation(db: Session, user_id: int, title: str | None = None, mode: str = \"docs\") -> ConversationOut:\n    \"\"\"\n    A new, empty chat (\"New chat\"). Without a title it stays untitled until the first question,\n    which then becomes the title (see ask_stream); a title given here is never replaced.\n    \"\"\"\n    conversation = Conversation(user_id=user_id, title=title, mode=mode)  # CODEBASE-FEATURE: fixed from now on\n    db.add(conversation)\n    db.commit()\n    db.refresh(conversation)\n    return _row(db, conversation)",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": -3.377246856689453,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 83,
+    "end_line": 92
+   },
+   {
+    "text": "def list_conversations(db: Session, user_id: int, limit: int = 50, offset: int = 0) -> list[ConversationOut]:\n    \"\"\"\n    The user's conversations that have at least one message, most recently active first. An empty chat\n    (created, maybe with documents uploaded, but never asked anything) is NOT listed.\n\n    \"Recently active\" is the time of the newest MESSAGE: conversations.updated_at is not touched when a\n    message is added, so it cannot be used for ordering.\n    \"\"\"\n    last_active = func.max(Message.created_at)\n    rows = (\n        db.query(Conversation, last_active, func.count(Message.id))\n        .join(Message, Message.conversation_id == Conversation.id)    # inner join: chats without messages drop out\n        .filter(Conversation.user_id == user_id)\n        .group_by(Conversation.id)\n        .order_by(last_active.desc(), Conversation.id.desc())\n        .limit(limit)\n        .offset(offset)\n        .all()\n    )\n    return [\n        ConversationOut(\n            id=conversation.public_id,\n            title=conversation.title,\n            created_at=conversation.created_at,\n            last_message_at=newest,\n            message_count=count,\n            mode=conversation.mode,  # CODEBASE-FEATURE\n        )\n        for conversation, newest, count in rows\n    ]",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": -3.5389182567596436,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 51,
+    "end_line": 80
+   },
+   {
+    "text": "def discard_empty_conversation(db: Session, user: User, conversation_id: UUID) -> None:\n    \"\"\"\n    \"I left this chat without asking anything\": removes it and its own documents. Refused (409) once the chat has a\n    message, so a late call (for example from a closing tab just after a question) can never delete a real chat.\n    \"\"\"\n    conversation = _find(db, user.id, conversation_id)\n    if _has_messages(db, conversation.id):\n        raise HTTPException(status_code=409, detail=\"This conversation has messages and was kept\")\n    _remove_empty(db, user, conversation)",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": -3.7342898845672607,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 215,
+    "end_line": 223
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "import logging\nfrom datetime import datetime, timedelta\nfrom uuid import UUID\n\nfrom fastapi import HTTPException\nfrom sqlalchemy import exists, func\nfrom sqlalchemy.dialects.postgresql import insert\nfrom sqlalchemy.orm import Session, aliased\n\nfrom app.db.models.conversation import Conversation\nfrom app.db.models.conversation_documents import ConversationDocument\nfrom app.db.models.documents import Document\nfrom app.db.models.messages import Message\nfrom app.db.models.user import User\nfrom app.schemas.conversation import ConversationDetailOut, ConversationOut, MessageOut\n\nlogger = logging.getLogger(__name__)\n\n# An empty chat (no message at all) older than this is treated as abandoned and removed with the documents that\n# were uploaded only into it. The frontend discards an empty chat at once when you leave it; this is the safety net\n# for a closed tab or a crashed browser.\nABANDONED_AFTER = timedelta(hours=2)",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": 4.33767032623291,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 1,
+    "end_line": 22
+   },
+   {
+    "text": "def sweep_abandoned_conversations(db: Session, user: User, now: datetime | None = None) -> int:\n    \"\"\"Removes the user's empty conversations older than ABANDONED_AFTER. Never fails the caller; returns the count.\"\"\"\n    cutoff = (now or datetime.utcnow()) - ABANDONED_AFTER\n    stale = (\n        db.query(Conversation)\n        .filter(\n            Conversation.user_id == user.id,\n            Conversation.created_at < cutoff,\n            ~exists().where(Message.conversation_id == Conversation.id),\n        )\n        .all()\n    )\n    removed = 0\n    for conversation in stale:\n        try:\n            _remove_empty(db, user, conversation)\n            removed += 1\n        except Exception:\n            db.rollback()\n            logger.warning(\"Could not remove abandoned conversation %s; will retry later\", conversation.id, exc_info=True)\n    return removed",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": -1.3549330234527588,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 226,
+    "end_line": 246
+   },
+   {
+    "text": "def create_conversation(db: Session, user_id: int, title: str | None = None, mode: str = \"docs\") -> ConversationOut:\n    \"\"\"\n    A new, empty chat (\"New chat\"). Without a title it stays untitled until the first question,\n    which then becomes the title (see ask_stream); a title given here is never replaced.\n    \"\"\"\n    conversation = Conversation(user_id=user_id, title=title, mode=mode)  # CODEBASE-FEATURE: fixed from now on\n    db.add(conversation)\n    db.commit()\n    db.refresh(conversation)\n    return _row(db, conversation)",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": -3.377246856689453,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 83,
+    "end_line": 92
+   },
+   {
+    "text": "def list_conversations(db: Session, user_id: int, limit: int = 50, offset: int = 0) -> list[ConversationOut]:\n    \"\"\"\n    The user's conversations that have at least one message, most recently active first. An empty chat\n    (created, maybe with documents uploaded, but never asked anything) is NOT listed.\n\n    \"Recently active\" is the time of the newest MESSAGE: conversations.updated_at is not touched when a\n    message is added, so it cannot be used for ordering.\n    \"\"\"\n    last_active = func.max(Message.created_at)\n    rows = (\n        db.query(Conversation, last_active, func.count(Message.id))\n        .join(Message, Message.conversation_id == Conversation.id)    # inner join: chats without messages drop out\n        .filter(Conversation.user_id == user_id)\n        .group_by(Conversation.id)\n        .order_by(last_active.desc(), Conversation.id.desc())\n        .limit(limit)\n        .offset(offset)\n        .all()\n    )\n    return [\n        ConversationOut(\n            id=conversation.public_id,\n            title=conversation.title,\n            created_at=conversation.created_at,\n            last_message_at=newest,\n            message_count=count,\n            mode=conversation.mode,  # CODEBASE-FEATURE\n        )\n        for conversation, newest, count in rows\n    ]",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": -3.5389182567596436,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 51,
+    "end_line": 80
+   },
+   {
+    "text": "def discard_empty_conversation(db: Session, user: User, conversation_id: UUID) -> None:\n    \"\"\"\n    \"I left this chat without asking anything\": removes it and its own documents. Refused (409) once the chat has a\n    message, so a late call (for example from a closing tab just after a question) can never delete a real chat.\n    \"\"\"\n    conversation = _find(db, user.id, conversation_id)\n    if _has_messages(db, conversation.id):\n        raise HTTPException(status_code=409, detail=\"This conversation has messages and was kept\")\n    _remove_empty(db, user, conversation)",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": -3.7342898845672607,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 215,
+    "end_line": 223
+   }
+  ],
+  "answer": "An empty chat is treated as abandoned after **2 hours** (as defined by the `ABANDONED_AFTER` variable, which is set to `timedelta(hours=2)`)[1].\n\nWhen an empty chat is removed, **the chat itself and any documents that were uploaded only into it are removed**. This is handled by the `_remove_empty` function, which is called during the cleanup process [2], and also during the `discard_empty_conversation` function [5].",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/services/conversations.py"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/services/conversations.py",
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 1,
+    "end_line": 22
+   },
+   {
+    "source": "backend/app/services/conversations.py",
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 226,
+    "end_line": 246
+   },
+   {
+    "source": "backend/app/services/conversations.py",
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 215,
+    "end_line": 223
+   }
+  ],
+  "retrieval_ms": 2425.2623330103233,
+  "generation_ms": 6953.54708400555,
+  "tokens": 1295
+ },
+ {
+  "id": "c24",
+  "type": "global",
+  "config": "hybrid+rerank",
+  "question": "Where in the project is the Retry-After header handled?",
+  "reference": "rate_limit.py sets it on the 429 response, cors.py exposes it, errors.js parses it and askStream.js reads it from the response.",
+  "contexts": [
+   {
+    "text": "def reject(decision: Decision) -> None:\n    \"\"\"Turns a denial into the HTTP 429 the client sees. Retry-After is the standard header for \"come back in N seconds\".\"\"\"\n    raise HTTPException(\n        status_code=status.HTTP_429_TOO_MANY_REQUESTS,\n        detail=decision.message,\n        headers={\n            \"Retry-After\": str(decision.retry_after),\n            \"X-RateLimit-Limit\": str(decision.limit),\n            \"X-RateLimit-Reset\": str(int(time.time()) + decision.retry_after),   # unix time when it is allowed again\n        },\n    )\n\n\n# --- FastAPI dependencies -------------------------------------------------------------------------\n# They depend on get_current_user, so they run AFTER login and can key on the user (an unauthenticated\n# request is a 401 first). FastAPI caches get_current_user per request, so the user is not looked up twice.\n\n\ndef limit_ask(current_user: User = Depends(get_current_user)) -> None:\n    \"\"\"/ask and /ask/stream share one budget: per-minute burst first, then the daily cap.\"\"\"\n    if not settings.rate_limit_enabled:\n        return\n\n    # Burst before daily: someone hammering past the burst limit never spends daily budget.\n    burst = take_token(f\"rl:ask:burst:{current_user.id}\", settings.ask_per_minute, 60, \"questions\")\n    if not burst.allowed:\n        reject(burst)\n\n    daily = count_today(f\"rl:ask:day:{current_user.id}\", settings.ask_per_day, \"questions\")\n    if not daily.allowed:\n        reject(daily)",
+    "source": "backend/app/core/rate_limit.py",
+    "page": null,
+    "score": 3.3152620792388916,
+    "file_path": "backend/app/core/rate_limit.py",
+    "start_line": 182,
+    "end_line": 212
+   },
+   {
+    "text": "// axios error -> ApiError\nexport function toApiError(error) {\n  if (error instanceof ApiError) return error\n\n  const response = error?.response\n  if (!response) {\n    // No answer at all: the backend is down, VITE_API_URL is wrong, or the browser blocked the call (CORS).\n    return new ApiError('Cannot reach the server. Check that the backend is running.', { code: 'network' })\n  }\n\n  const { status, data, headers } = response\n  return errorFromStatus(status, data?.detail, headers?.['retry-after'])\n}\n\n// An HTTP error status (+ the backend's `detail` and the Retry-After header) -> ApiError. Shared by axios calls and\n// the streaming chat call (fetch).\nexport function errorFromStatus(status, rawDetail, retryAfterHeader) {\n  const detail = detailText(rawDetail)\n\n  if (status === 401) return new ApiError('Your session has expired. Please sign in again.', { status, code: 'auth' })\n  if (status === 404) return new ApiError(detail || 'Not found.', { status, code: 'not_found' })\n  if (status === 413) return new ApiError('That file is too large (20 MB maximum).', { status, code: 'too_large' })\n  if (status === 422) return new ApiError(detail || 'Some of the information is not valid.', { status, code: 'validation' })\n  if (status === 429) {\n    return new ApiError(detail || 'Too many requests. Please slow down.', {\n      status,\n      code: 'rate_limited',\n      retryAfter: parseRetryAfter(retryAfterHeader),\n    })\n  }\n  if (status >= 500) return new ApiError(detail || 'The server had a problem. Please try again.', { status, code: 'server' })\n  return new ApiError(detail || `The request failed (${status}).`, { status })\n}",
+    "source": "frontend/src/api/errors.js",
+    "page": null,
+    "score": -0.6813721656799316,
+    "file_path": "frontend/src/api/errors.js",
+    "start_line": 27,
+    "end_line": 59
+   },
+   {
+    "text": "export async function askStream({ query, conversationId, onToken, signal }) {\n  const token = await getAuthToken()\n  let response\n  try {\n    response = await fetch(`${api.defaults.baseURL}/ask/stream`, {\n      method: 'POST',\n      headers: {\n        'Content-Type': 'application/json',\n        ...(token ? { Authorization: `Bearer ${token}` } : {}),\n      },\n      body: JSON.stringify({ query, conversation_id: conversationId ?? null }),\n      signal,\n    })\n  } catch (error) {\n    if (error.name === 'AbortError') throw error\n    throw new ApiError('Cannot reach the server. Check that the backend is running.', { code: 'network' })\n  }\n\n  if (!response.ok) {\n    let body = null\n    try {\n      body = await response.json()\n    } catch {\n      /* not JSON */\n    }\n    throw errorFromStatus(response.status, body?.detail, response.headers.get('retry-after'))\n  }\n\n  const reader = response.body.getReader()\n  const decoder = new TextDecoder()\n  let buffer = ''\n  let done = null\n\n  for (;;) {\n    const { value, done: finished } = await reader.read()\n    if (finished) break\n    buffer += decoder.decode(value, { stream: true })\n    // events are separated by a blank line; keep an unfinished one in the buffer\n    let boundary\n    while ((boundary = buffer.indexOf('\\n\\n')) !== -1) {\n      const block = buffer.slice(0, boundary)\n      buffer = buffer.slice(boundary + 2)\n      const event = parseEvent(block)\n      if (!event) continue\n      if (event.type === 'token') onToken?.(event.data.text ?? '')\n      else if (event.type === 'done') done = event.data\n      else if (event.type === 'error') throw errorFromStatus(event.data.status ?? 500, event.data.detail)\n    }\n  }\n\n  if (!done) throw new ApiError('The answer was cut off. Please try again.', { code: 'server' })\n  return done\n}",
+    "source": "frontend/src/api/askStream.js",
+    "page": null,
+    "score": -0.8188542127609253,
+    "file_path": "frontend/src/api/askStream.js",
+    "start_line": 13,
+    "end_line": 65
+   },
+   {
+    "text": "# app/core/cors.py\n\"\"\"\nCORS: lets a browser app served from another address (for example the Vite dev server on\nhttp://localhost:5173) call this API.\n\nA browser only lets a page read responses from ANOTHER origin when the API says so with CORS headers.\nWithout them every request from the frontend is blocked by the browser, even though the API is fine.\n\nChoices made here:\n  * Only the origins listed in CORS_ORIGINS are allowed (no \"*\"), so other websites cannot call the API\n    from a user's browser.\n  * No cookies: the frontend sends its Clerk token in the Authorization header, so credentials stay off.\n  * Retry-After and X-RateLimit-* are EXPOSED. Browsers hide all non-standard response headers from\n    JavaScript unless they are listed, and the frontend needs Retry-After to show \"try again in N seconds\".\n  * An empty CORS_ORIGINS turns CORS off (the right setting when the frontend is served from the same origin).\n\"\"\"\n\nALLOWED_METHODS = [\"GET\", \"POST\", \"PATCH\", \"DELETE\", \"OPTIONS\"]\nALLOWED_HEADERS = [\"Authorization\", \"Content-Type\"]\nEXPOSED_HEADERS = [\"Retry-After\", \"X-RateLimit-Limit\", \"X-RateLimit-Reset\"]\n\n\ndef parse_origins(value: str) -> list[str]:\n    \"\"\"\"http://a.com, http://b.com/\" -> [\"http://a.com\", \"http://b.com\"] (browsers send origins without a trailing slash).\"\"\"\n    return [origin.strip().rstrip(\"/\") for origin in value.split(\",\") if origin.strip()]\n\n\ndef cors_options(cors_origins: str) -> dict | None:\n    \"\"\"Keyword arguments for Starlette's CORSMiddleware, or None when no origin is configured.\"\"\"\n    origins = parse_origins(cors_origins)\n    if not origins:\n        return None\n    return {\n        \"allow_origins\": origins,\n        \"allow_credentials\": False,\n        \"allow_methods\": ALLOWED_METHODS,\n        \"allow_headers\": ALLOWED_HEADERS,\n        \"expose_headers\": EXPOSED_HEADERS,\n        \"max_age\": 600,                      # the browser may cache a preflight answer for 10 minutes\n    }",
+    "source": "backend/app/core/cors.py",
+    "page": null,
+    "score": -1.0394407510757446,
+    "file_path": "backend/app/core/cors.py",
+    "start_line": 1,
+    "end_line": 40
+   },
+   {
+    "text": "  const remove = useCallback((key) => setItems((all) => all.filter((item) => item.key !== key)), [])\n\n  const upload = useCallback(\n    async (key, file) => {\n      if (cancelled.current.has(key)) return // removed while waiting in the queue\n      // The backend answers a repeated file with the EXISTING document, so note which ids you already had.\n      // (Comparing ids, not timestamps: no dependence on clocks or time zones.) If the list fails, just skip the hint.\n      let known = null\n      try {\n        known = new Set((await listDocuments()).map((d) => d.id))\n      } catch {\n        /* no duplicate hint this time */\n      }\n      const controller = new AbortController()\n      controllers.current.set(key, controller)\n      try {\n        const conversationId = await getConversationId()\n        if (cancelled.current.has(key)) return\n        const doc = await uploadDocument(file, {\n          conversationId,\n          signal: controller.signal,\n          onProgress: (progress) => patch(key, { progress }),\n        })\n        const duplicate = known?.has(doc.id) ?? false\n        if (cancelled.current.has(key)) {\n          // removed in the last moment, after the bytes had already arrived: undo it (unless it was an older document)\n          if (!duplicate) deleteDocument(doc.id).catch(() => {})\n          return\n        }\n        patch(key, { status: doc.status, progress: 1, documentId: doc.id, failureReason: doc.failure_reason, duplicate })\n      } catch (error) {\n        if (controller.signal.aborted || cancelled.current.has(key)) return // cancelled by the user\n        const message =\n          error.code === 'rate_limited' && error.retryAfter\n            ? `Too many uploads. Try again in ${formatWait(error.retryAfter)}.`\n            : error.message || 'The upload failed.'\n        patch(key, { status: 'error', error: message })\n      } finally {\n        controllers.current.delete(key)\n      }\n    },\n    [patch, getConversationId],\n  )",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": -2.535792589187622,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 33,
+    "end_line": 75
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "def reject(decision: Decision) -> None:\n    \"\"\"Turns a denial into the HTTP 429 the client sees. Retry-After is the standard header for \"come back in N seconds\".\"\"\"\n    raise HTTPException(\n        status_code=status.HTTP_429_TOO_MANY_REQUESTS,\n        detail=decision.message,\n        headers={\n            \"Retry-After\": str(decision.retry_after),\n            \"X-RateLimit-Limit\": str(decision.limit),\n            \"X-RateLimit-Reset\": str(int(time.time()) + decision.retry_after),   # unix time when it is allowed again\n        },\n    )\n\n\n# --- FastAPI dependencies -------------------------------------------------------------------------\n# They depend on get_current_user, so they run AFTER login and can key on the user (an unauthenticated\n# request is a 401 first). FastAPI caches get_current_user per request, so the user is not looked up twice.\n\n\ndef limit_ask(current_user: User = Depends(get_current_user)) -> None:\n    \"\"\"/ask and /ask/stream share one budget: per-minute burst first, then the daily cap.\"\"\"\n    if not settings.rate_limit_enabled:\n        return\n\n    # Burst before daily: someone hammering past the burst limit never spends daily budget.\n    burst = take_token(f\"rl:ask:burst:{current_user.id}\", settings.ask_per_minute, 60, \"questions\")\n    if not burst.allowed:\n        reject(burst)\n\n    daily = count_today(f\"rl:ask:day:{current_user.id}\", settings.ask_per_day, \"questions\")\n    if not daily.allowed:\n        reject(daily)",
+    "source": "backend/app/core/rate_limit.py",
+    "page": null,
+    "score": 3.3152620792388916,
+    "file_path": "backend/app/core/rate_limit.py",
+    "start_line": 182,
+    "end_line": 212
+   },
+   {
+    "text": "// axios error -> ApiError\nexport function toApiError(error) {\n  if (error instanceof ApiError) return error\n\n  const response = error?.response\n  if (!response) {\n    // No answer at all: the backend is down, VITE_API_URL is wrong, or the browser blocked the call (CORS).\n    return new ApiError('Cannot reach the server. Check that the backend is running.', { code: 'network' })\n  }\n\n  const { status, data, headers } = response\n  return errorFromStatus(status, data?.detail, headers?.['retry-after'])\n}\n\n// An HTTP error status (+ the backend's `detail` and the Retry-After header) -> ApiError. Shared by axios calls and\n// the streaming chat call (fetch).\nexport function errorFromStatus(status, rawDetail, retryAfterHeader) {\n  const detail = detailText(rawDetail)\n\n  if (status === 401) return new ApiError('Your session has expired. Please sign in again.', { status, code: 'auth' })\n  if (status === 404) return new ApiError(detail || 'Not found.', { status, code: 'not_found' })\n  if (status === 413) return new ApiError('That file is too large (20 MB maximum).', { status, code: 'too_large' })\n  if (status === 422) return new ApiError(detail || 'Some of the information is not valid.', { status, code: 'validation' })\n  if (status === 429) {\n    return new ApiError(detail || 'Too many requests. Please slow down.', {\n      status,\n      code: 'rate_limited',\n      retryAfter: parseRetryAfter(retryAfterHeader),\n    })\n  }\n  if (status >= 500) return new ApiError(detail || 'The server had a problem. Please try again.', { status, code: 'server' })\n  return new ApiError(detail || `The request failed (${status}).`, { status })\n}",
+    "source": "frontend/src/api/errors.js",
+    "page": null,
+    "score": -0.6813721656799316,
+    "file_path": "frontend/src/api/errors.js",
+    "start_line": 27,
+    "end_line": 59
+   },
+   {
+    "text": "export async function askStream({ query, conversationId, onToken, signal }) {\n  const token = await getAuthToken()\n  let response\n  try {\n    response = await fetch(`${api.defaults.baseURL}/ask/stream`, {\n      method: 'POST',\n      headers: {\n        'Content-Type': 'application/json',\n        ...(token ? { Authorization: `Bearer ${token}` } : {}),\n      },\n      body: JSON.stringify({ query, conversation_id: conversationId ?? null }),\n      signal,\n    })\n  } catch (error) {\n    if (error.name === 'AbortError') throw error\n    throw new ApiError('Cannot reach the server. Check that the backend is running.', { code: 'network' })\n  }\n\n  if (!response.ok) {\n    let body = null\n    try {\n      body = await response.json()\n    } catch {\n      /* not JSON */\n    }\n    throw errorFromStatus(response.status, body?.detail, response.headers.get('retry-after'))\n  }\n\n  const reader = response.body.getReader()\n  const decoder = new TextDecoder()\n  let buffer = ''\n  let done = null\n\n  for (;;) {\n    const { value, done: finished } = await reader.read()\n    if (finished) break\n    buffer += decoder.decode(value, { stream: true })\n    // events are separated by a blank line; keep an unfinished one in the buffer\n    let boundary\n    while ((boundary = buffer.indexOf('\\n\\n')) !== -1) {\n      const block = buffer.slice(0, boundary)\n      buffer = buffer.slice(boundary + 2)\n      const event = parseEvent(block)\n      if (!event) continue\n      if (event.type === 'token') onToken?.(event.data.text ?? '')\n      else if (event.type === 'done') done = event.data\n      else if (event.type === 'error') throw errorFromStatus(event.data.status ?? 500, event.data.detail)\n    }\n  }\n\n  if (!done) throw new ApiError('The answer was cut off. Please try again.', { code: 'server' })\n  return done\n}",
+    "source": "frontend/src/api/askStream.js",
+    "page": null,
+    "score": -0.8188542127609253,
+    "file_path": "frontend/src/api/askStream.js",
+    "start_line": 13,
+    "end_line": 65
+   },
+   {
+    "text": "# app/core/cors.py\n\"\"\"\nCORS: lets a browser app served from another address (for example the Vite dev server on\nhttp://localhost:5173) call this API.\n\nA browser only lets a page read responses from ANOTHER origin when the API says so with CORS headers.\nWithout them every request from the frontend is blocked by the browser, even though the API is fine.\n\nChoices made here:\n  * Only the origins listed in CORS_ORIGINS are allowed (no \"*\"), so other websites cannot call the API\n    from a user's browser.\n  * No cookies: the frontend sends its Clerk token in the Authorization header, so credentials stay off.\n  * Retry-After and X-RateLimit-* are EXPOSED. Browsers hide all non-standard response headers from\n    JavaScript unless they are listed, and the frontend needs Retry-After to show \"try again in N seconds\".\n  * An empty CORS_ORIGINS turns CORS off (the right setting when the frontend is served from the same origin).\n\"\"\"\n\nALLOWED_METHODS = [\"GET\", \"POST\", \"PATCH\", \"DELETE\", \"OPTIONS\"]\nALLOWED_HEADERS = [\"Authorization\", \"Content-Type\"]\nEXPOSED_HEADERS = [\"Retry-After\", \"X-RateLimit-Limit\", \"X-RateLimit-Reset\"]\n\n\ndef parse_origins(value: str) -> list[str]:\n    \"\"\"\"http://a.com, http://b.com/\" -> [\"http://a.com\", \"http://b.com\"] (browsers send origins without a trailing slash).\"\"\"\n    return [origin.strip().rstrip(\"/\") for origin in value.split(\",\") if origin.strip()]\n\n\ndef cors_options(cors_origins: str) -> dict | None:\n    \"\"\"Keyword arguments for Starlette's CORSMiddleware, or None when no origin is configured.\"\"\"\n    origins = parse_origins(cors_origins)\n    if not origins:\n        return None\n    return {\n        \"allow_origins\": origins,\n        \"allow_credentials\": False,\n        \"allow_methods\": ALLOWED_METHODS,\n        \"allow_headers\": ALLOWED_HEADERS,\n        \"expose_headers\": EXPOSED_HEADERS,\n        \"max_age\": 600,                      # the browser may cache a preflight answer for 10 minutes\n    }",
+    "source": "backend/app/core/cors.py",
+    "page": null,
+    "score": -1.0394407510757446,
+    "file_path": "backend/app/core/cors.py",
+    "start_line": 1,
+    "end_line": 40
+   },
+   {
+    "text": "  const remove = useCallback((key) => setItems((all) => all.filter((item) => item.key !== key)), [])\n\n  const upload = useCallback(\n    async (key, file) => {\n      if (cancelled.current.has(key)) return // removed while waiting in the queue\n      // The backend answers a repeated file with the EXISTING document, so note which ids you already had.\n      // (Comparing ids, not timestamps: no dependence on clocks or time zones.) If the list fails, just skip the hint.\n      let known = null\n      try {\n        known = new Set((await listDocuments()).map((d) => d.id))\n      } catch {\n        /* no duplicate hint this time */\n      }\n      const controller = new AbortController()\n      controllers.current.set(key, controller)\n      try {\n        const conversationId = await getConversationId()\n        if (cancelled.current.has(key)) return\n        const doc = await uploadDocument(file, {\n          conversationId,\n          signal: controller.signal,\n          onProgress: (progress) => patch(key, { progress }),\n        })\n        const duplicate = known?.has(doc.id) ?? false\n        if (cancelled.current.has(key)) {\n          // removed in the last moment, after the bytes had already arrived: undo it (unless it was an older document)\n          if (!duplicate) deleteDocument(doc.id).catch(() => {})\n          return\n        }\n        patch(key, { status: doc.status, progress: 1, documentId: doc.id, failureReason: doc.failure_reason, duplicate })\n      } catch (error) {\n        if (controller.signal.aborted || cancelled.current.has(key)) return // cancelled by the user\n        const message =\n          error.code === 'rate_limited' && error.retryAfter\n            ? `Too many uploads. Try again in ${formatWait(error.retryAfter)}.`\n            : error.message || 'The upload failed.'\n        patch(key, { status: 'error', error: message })\n      } finally {\n        controllers.current.delete(key)\n      }\n    },\n    [patch, getConversationId],\n  )",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": -2.535792589187622,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 33,
+    "end_line": 75
+   }
+  ],
+  "answer": "The **Retry-After** header is handled in multiple parts of the project:\n\n1. **In the `reject` function** [1], the `Retry-After` header is set as part of the `HTTPException` response when a rate limit decision is made. This header is used to inform the client how long to wait before retrying the request.\n\n2. **In the `errorFromStatus` function** [2], the `Retry-After` header is parsed from the response and included in the `ApiError` object when a 429 status code (Too Many Requests) is encountered. This allows the frontend to display a message to the user indicating how long they should wait before retrying.\n\n3. **In the `askStream` function** [3], the `Retry-After` header is retrieved from the response and passed to `errorFromStatus` if an error occurs. This ensures that the frontend can handle the retry logic appropriately.\n\n4. **In the CORS configuration** [4], the `Retry-After` header is listed in the `EXPOSED_HEADERS` list, which means it will be exposed to the frontend via the browser, allowing the frontend to access it directly.\n\nThese parts of the codebase collectively ensure that the **Retry-After** header is properly set, parsed, and exposed to the frontend for handling rate limiting and retry logic.",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/core/cors.py",
+   "backend/app/core/rate_limit.py",
+   "frontend/src/api/askStream.js",
+   "frontend/src/api/errors.js"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/core/rate_limit.py",
+    "file_path": "backend/app/core/rate_limit.py",
+    "start_line": 182,
+    "end_line": 212
+   },
+   {
+    "source": "frontend/src/api/errors.js",
+    "file_path": "frontend/src/api/errors.js",
+    "start_line": 27,
+    "end_line": 59
+   },
+   {
+    "source": "frontend/src/api/askStream.js",
+    "file_path": "frontend/src/api/askStream.js",
+    "start_line": 13,
+    "end_line": 65
+   },
+   {
+    "source": "backend/app/core/cors.py",
+    "file_path": "backend/app/core/cors.py",
+    "start_line": 1,
+    "end_line": 40
+   }
+  ],
+  "retrieval_ms": 2433.98520804476,
+  "generation_ms": 19127.464707940817,
+  "tokens": 2669
+ },
+ {
+  "id": "c25",
+  "type": "out_of_scope",
+  "config": "hybrid+rerank",
+  "question": "Which cloud provider hosts the production database?",
+  "reference": "",
+  "contexts": [
+   {
+    "text": "# app/memory/store.py\n#\n# Long-term memory: short facts about a user that are remembered across ALL of\n# their conversations. Stored with LangGraph's PostgresStore (the store LangChain\n# recommends for long-term memory) in our own Postgres database.\n#\n# Layout: namespace (\"user_memory\", \"<user id>\") -> one item per fact,\n#         value = {\"text\": \"...\", \"source_conversation_id\": 12 or None}\n# The namespace is what keeps users apart: every function takes a user_id and\n# only ever touches that user's namespace.\n\nimport logging\nimport re\nimport uuid",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": -7.672606945037842,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 1,
+    "end_line": 14
+   },
+   {
+    "text": "# Matches \"[1]\", \"[12]\" and also \"[1, 2]\"\nCITATION_GROUP = re.compile(r\"\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]\")\n\n\n@lru_cache(maxsize=1)\ndef get_context_builder() -> ContextBuilder:\n    \"\"\"Created on first use, so importing this module does no work (the tokenizer loads lazily).\"\"\"\n    return ContextBuilder()\n\n\ndef count_tokens(text: str) -> int:\n    \"\"\"Approximate token count (same tokenizer the context budget uses).\"\"\"\n    return len(get_context_builder().encoding.encode(text))\n\n\ndef trim_history(\n    history: list[tuple[str, str]],\n    max_tokens: int = HISTORY_MAX_TOKENS,\n) -> list[tuple[str, str]]:\n    \"\"\"\n    LAST-RESORT safety net: keeps the most recent messages that fit in max_tokens.\n    Normally older messages are summarized (see summary.py) long before this\n    drops anything; this only matters if summarizing keeps failing.\n    The result always starts with a user message (some providers, e.g. Gemini,\n    reject a conversation that starts with the assistant).\n    \"\"\"\n    kept = []\n    total = 0\n    for role, content in reversed(history):\n        tokens = count_tokens(content)\n        if total + tokens > max_tokens:\n            break\n        kept.append((role, content))\n        total += tokens\n    kept.reverse()\n\n    while kept and kept[0][0] != \"user\":\n        kept.pop(0)\n    return kept",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -8.341573715209961,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 66,
+    "end_line": 104
+   },
+   {
+    "text": "@lru_cache(maxsize=1)\ndef get_memory_store() -> PostgresStore:\n    \"\"\"\n    Connects on first use (not at import) and creates the store's tables if they\n    are missing. Reused afterwards.\n    \"\"\"\n    pool = ConnectionPool(\n        conninfo=settings.database_url,\n        max_size=5,\n        # what PostgresStore needs: autocommit, no prepared statements, dict rows\n        kwargs={\"autocommit\": True, \"prepare_threshold\": 0, \"row_factory\": dict_row},\n        open=False,\n    )\n    pool.open(wait=True, timeout=10)  # raises if the database is unreachable\n\n    store = PostgresStore(pool)\n    store.setup()  # idempotent\n    return store",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": -9.14206600189209,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 69,
+    "end_line": 86
+   },
+   {
+    "text": "    if existing:\n        return existing, False\n\n    # Validate size\n    if len(content) > MAX_FILE_SIZE:\n        raise HTTPException(\n            status_code=413,\n            detail=\"File size exceeds 20 MB limit\",\n        )\n\n    # Create database record\n    document = Document(\n        user_id=user.id,\n        filename=file.filename,\n        mime_type=mime_type,\n        file_size=len(content),\n        status=\"pending\",\n        document_hash=document_hash,\n        storage_key=document_hash,\n    )\n    storage_backend = PostgresStorage(db)\n\n    try:\n        db.add(document)\n        db.flush()                           # assigns document.id, still same transaction\n\n        blob = DocumentBlob(document_id=document.id, data=content)\n        db.add(blob)\n\n        db.commit()                           # ✅ document + blob committed together, atomically\n        db.refresh(document)\n    except IntegrityError:\n        # Concurrent upload of the same file by the same user won the race\n        # on uq_documents_user_id_document_hash: return that document.\n        db.rollback()\n        existing = _find_user_document_by_hash(db, user.id, document_hash)\n        if existing:\n            return existing, False\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n    except Exception:\n        db.rollback()\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n\n    # Queue ingestion only AFTER commit, so the worker can always see the row.\n    _dispatch_ingestion(db, document)\n    return document, True",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": -9.300976753234863,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 166,
+    "end_line": 211
+   },
+   {
+    "text": "_GENERIC_MIME_TYPES = {None, \"\", \"application/octet-stream\"}\n\n\n# CODEBASE-FEATURE: why a code upload is refused (the policy's skip reason -> a message a user can act on).\n_CODE_REFUSALS = {\n    \"secret_file\": \"This file name looks like it holds secrets (keys, credentials, .env), so it was not accepted.\",\n    \"ignored_file\": \"Minified, generated and lock files are not accepted. Upload the original source file.\",\n    \"ignored_dir\": \"Files from build or dependency folders are not accepted.\",\n    \"unsafe_path\": \"The file name is not valid.\",\n}",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": -9.87147331237793,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 47,
+    "end_line": 56
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "# app/memory/store.py\n#\n# Long-term memory: short facts about a user that are remembered across ALL of\n# their conversations. Stored with LangGraph's PostgresStore (the store LangChain\n# recommends for long-term memory) in our own Postgres database.\n#\n# Layout: namespace (\"user_memory\", \"<user id>\") -> one item per fact,\n#         value = {\"text\": \"...\", \"source_conversation_id\": 12 or None}\n# The namespace is what keeps users apart: every function takes a user_id and\n# only ever touches that user's namespace.\n\nimport logging\nimport re\nimport uuid",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": -7.672606945037842,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 1,
+    "end_line": 14
+   },
+   {
+    "text": "# Matches \"[1]\", \"[12]\" and also \"[1, 2]\"\nCITATION_GROUP = re.compile(r\"\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]\")\n\n\n@lru_cache(maxsize=1)\ndef get_context_builder() -> ContextBuilder:\n    \"\"\"Created on first use, so importing this module does no work (the tokenizer loads lazily).\"\"\"\n    return ContextBuilder()\n\n\ndef count_tokens(text: str) -> int:\n    \"\"\"Approximate token count (same tokenizer the context budget uses).\"\"\"\n    return len(get_context_builder().encoding.encode(text))\n\n\ndef trim_history(\n    history: list[tuple[str, str]],\n    max_tokens: int = HISTORY_MAX_TOKENS,\n) -> list[tuple[str, str]]:\n    \"\"\"\n    LAST-RESORT safety net: keeps the most recent messages that fit in max_tokens.\n    Normally older messages are summarized (see summary.py) long before this\n    drops anything; this only matters if summarizing keeps failing.\n    The result always starts with a user message (some providers, e.g. Gemini,\n    reject a conversation that starts with the assistant).\n    \"\"\"\n    kept = []\n    total = 0\n    for role, content in reversed(history):\n        tokens = count_tokens(content)\n        if total + tokens > max_tokens:\n            break\n        kept.append((role, content))\n        total += tokens\n    kept.reverse()\n\n    while kept and kept[0][0] != \"user\":\n        kept.pop(0)\n    return kept",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": -8.341573715209961,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 66,
+    "end_line": 104
+   },
+   {
+    "text": "@lru_cache(maxsize=1)\ndef get_memory_store() -> PostgresStore:\n    \"\"\"\n    Connects on first use (not at import) and creates the store's tables if they\n    are missing. Reused afterwards.\n    \"\"\"\n    pool = ConnectionPool(\n        conninfo=settings.database_url,\n        max_size=5,\n        # what PostgresStore needs: autocommit, no prepared statements, dict rows\n        kwargs={\"autocommit\": True, \"prepare_threshold\": 0, \"row_factory\": dict_row},\n        open=False,\n    )\n    pool.open(wait=True, timeout=10)  # raises if the database is unreachable\n\n    store = PostgresStore(pool)\n    store.setup()  # idempotent\n    return store",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": -9.14206600189209,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 69,
+    "end_line": 86
+   },
+   {
+    "text": "    if existing:\n        return existing, False\n\n    # Validate size\n    if len(content) > MAX_FILE_SIZE:\n        raise HTTPException(\n            status_code=413,\n            detail=\"File size exceeds 20 MB limit\",\n        )\n\n    # Create database record\n    document = Document(\n        user_id=user.id,\n        filename=file.filename,\n        mime_type=mime_type,\n        file_size=len(content),\n        status=\"pending\",\n        document_hash=document_hash,\n        storage_key=document_hash,\n    )\n    storage_backend = PostgresStorage(db)\n\n    try:\n        db.add(document)\n        db.flush()                           # assigns document.id, still same transaction\n\n        blob = DocumentBlob(document_id=document.id, data=content)\n        db.add(blob)\n\n        db.commit()                           # ✅ document + blob committed together, atomically\n        db.refresh(document)\n    except IntegrityError:\n        # Concurrent upload of the same file by the same user won the race\n        # on uq_documents_user_id_document_hash: return that document.\n        db.rollback()\n        existing = _find_user_document_by_hash(db, user.id, document_hash)\n        if existing:\n            return existing, False\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n    except Exception:\n        db.rollback()\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n\n    # Queue ingestion only AFTER commit, so the worker can always see the row.\n    _dispatch_ingestion(db, document)\n    return document, True",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": -9.300976753234863,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 166,
+    "end_line": 211
+   },
+   {
+    "text": "_GENERIC_MIME_TYPES = {None, \"\", \"application/octet-stream\"}\n\n\n# CODEBASE-FEATURE: why a code upload is refused (the policy's skip reason -> a message a user can act on).\n_CODE_REFUSALS = {\n    \"secret_file\": \"This file name looks like it holds secrets (keys, credentials, .env), so it was not accepted.\",\n    \"ignored_file\": \"Minified, generated and lock files are not accepted. Upload the original source file.\",\n    \"ignored_dir\": \"Files from build or dependency folders are not accepted.\",\n    \"unsafe_path\": \"The file name is not valid.\",\n}",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": -9.87147331237793,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 47,
+    "end_line": 56
+   }
+  ],
+  "answer": "The context does not provide information about which cloud provider hosts the production database.",
+  "abstained": true,
+  "cited_sources": [],
+  "cited": [],
+  "retrieval_ms": 2273.1892080046237,
+  "generation_ms": 3639.9747079703957,
+  "tokens": 1347
+ }
+]

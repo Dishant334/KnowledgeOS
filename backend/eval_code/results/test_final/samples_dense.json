@@ -1,0 +1,935 @@
+[
+ {
+  "id": "c18",
+  "type": "direct",
+  "config": "dense",
+  "question": "How many long-term memory facts can one user have at most?",
+  "reference": "15 (MAX_MEMORIES_PER_USER).",
+  "contexts": [
+   {
+    "text": "def list_memories(user_id: int) -> list[Memory]:\n    \"\"\"All remembered facts of this user, oldest first.\"\"\"\n    items = get_memory_store().search(_namespace(user_id), limit=MAX_MEMORIES_PER_USER + 100)\n    return sorted((_to_memory(item) for item in items), key=lambda memory: memory.created_at)\n\n\ndef add_memory(user_id: int, text: str, conversation_id: int | None = None) -> Memory:\n    \"\"\"\n    Stores one fact. Raises ValueError if the text is not allowed (see clean_memory_text)\n    and MemoryLimitError if the user already has the maximum.\n    \"\"\"\n    cleaned = clean_memory_text(text)\n    if cleaned is None:\n        raise ValueError(\"This text is empty, looks sensitive, or looks like an instruction\")\n    if len(list_memories(user_id)) >= MAX_MEMORIES_PER_USER:\n        raise MemoryLimitError(f\"You can keep at most {MAX_MEMORIES_PER_USER} memories\")\n\n    key = uuid.uuid4().hex\n    store = get_memory_store()\n    store.put(_namespace(user_id), key, {\"text\": cleaned, \"source_conversation_id\": conversation_id})\n    return _to_memory(store.get(_namespace(user_id), key))",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.74780333,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 109,
+    "end_line": 129
+   },
+   {
+    "text": "# app/memory/store.py\n#\n# Long-term memory: short facts about a user that are remembered across ALL of\n# their conversations. Stored with LangGraph's PostgresStore (the store LangChain\n# recommends for long-term memory) in our own Postgres database.\n#\n# Layout: namespace (\"user_memory\", \"<user id>\") -> one item per fact,\n#         value = {\"text\": \"...\", \"source_conversation_id\": 12 or None}\n# The namespace is what keeps users apart: every function takes a user_id and\n# only ever touches that user's namespace.\n\nimport logging\nimport re\nimport uuid",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.7212831,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 1,
+    "end_line": 14
+   },
+   {
+    "text": "def delete_memory(user_id: int, key: str) -> bool:\n    \"\"\"Deletes one fact of this user. False if there is no such fact (or it belongs to someone else).\"\"\"\n    store = get_memory_store()\n    if store.get(_namespace(user_id), key) is None:\n        return False\n    store.delete(_namespace(user_id), key)\n    return True\n\n\ndef delete_all_memories(user_id: int) -> int:\n    \"\"\"Forgets everything about this user. Returns how many facts were deleted.\"\"\"\n    store = get_memory_store()\n    items = store.search(_namespace(user_id), limit=1000)\n    for item in items:\n        store.delete(_namespace(user_id), item.key)\n    return len(items)",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.68977064,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 132,
+    "end_line": 147
+   },
+   {
+    "text": "# Once the not-yet-summarized messages pass HISTORY_MAX_TOKENS, the older ones are\n# folded into the summary and about this much of the newest stays as raw messages.\nRECENT_KEEP_TOKENS = 800\n\n# Most tokens the long-term memory facts may take in one prompt\nMEMORY_MAX_TOKENS = 500\n\nNO_ANSWER = \"I don't have enough information to answer that.\"\n\n# Ways a model says \"the context doesn't answer this\" (checked in lowercase,\n# after turning typographic apostrophes into plain ones)\nREFUSAL_PHRASES = (\n    \"don't have enough information\",\n    \"do not have enough information\",\n    \"not enough information\",\n    \"does not contain enough information\",\n    \"doesn't contain enough information\",\n    \"does not provide enough information\",\n    \"doesn't provide enough information\",\n    \"insufficient information\",\n    \"no information\",\n    \"i don't know\",\n    \"i do not know\",\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.66500247,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 24,
+    "end_line": 47
+   },
+   {
+    "text": "\"\"\"\nSocial messages are answered and remembered at once, with no search and no LLM call:\n\n    \"hello, how are you? myself Dishant Kumar, what's your name?\"\n      -> \"Hello Dishant Kumar! I'm doing well, thanks for asking. I'm KnowledgeOS, ... I'll remember your name.\"\n\nA message is split into clauses; each clause is a SELF-FACT, a SOCIAL phrase, or OTHER (a real question).\nOnly when nothing is OTHER is the whole message social. Self-facts (also inside a message that asks a real\nquestion) are stored in long-term memory:\n\n    name       \"my name is X\", \"myself X\", \"I'm X\" / \"I am X\", \"call me X\", \"this is X\"   -> \"Name: X\"\n    role       \"I am a/an X\", \"I work as a/an X\"                                          -> \"Role: X\"\n    workplace  \"I work at/for X\", \"I work in X\"                                           -> \"Works at: X\" / \"Works in: X\"\n    preference \"I prefer X\"                                                               -> \"Prefers: X\"\n\nLook-alikes are rejected (\"I'm fine\", \"I am not sure\", \"I am looking for the policy\", \"this is great\"):\na name is 1-3 plain words, none of them a common word. The stored text still goes through the memory\nguard (no secrets, no instructions) in app/memory/store.py. Everything else a conversation says about the\nuser is learned by the per-conversation memory step (an LLM call, see services/conversation_memory.py).\n\"\"\"",
+    "source": "backend/app/services/introductions.py",
+    "page": null,
+    "score": 0.6603469,
+    "file_path": "backend/app/services/introductions.py",
+    "start_line": 1,
+    "end_line": 20
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "def list_memories(user_id: int) -> list[Memory]:\n    \"\"\"All remembered facts of this user, oldest first.\"\"\"\n    items = get_memory_store().search(_namespace(user_id), limit=MAX_MEMORIES_PER_USER + 100)\n    return sorted((_to_memory(item) for item in items), key=lambda memory: memory.created_at)\n\n\ndef add_memory(user_id: int, text: str, conversation_id: int | None = None) -> Memory:\n    \"\"\"\n    Stores one fact. Raises ValueError if the text is not allowed (see clean_memory_text)\n    and MemoryLimitError if the user already has the maximum.\n    \"\"\"\n    cleaned = clean_memory_text(text)\n    if cleaned is None:\n        raise ValueError(\"This text is empty, looks sensitive, or looks like an instruction\")\n    if len(list_memories(user_id)) >= MAX_MEMORIES_PER_USER:\n        raise MemoryLimitError(f\"You can keep at most {MAX_MEMORIES_PER_USER} memories\")\n\n    key = uuid.uuid4().hex\n    store = get_memory_store()\n    store.put(_namespace(user_id), key, {\"text\": cleaned, \"source_conversation_id\": conversation_id})\n    return _to_memory(store.get(_namespace(user_id), key))",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.74780333,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 109,
+    "end_line": 129
+   },
+   {
+    "text": "# app/memory/store.py\n#\n# Long-term memory: short facts about a user that are remembered across ALL of\n# their conversations. Stored with LangGraph's PostgresStore (the store LangChain\n# recommends for long-term memory) in our own Postgres database.\n#\n# Layout: namespace (\"user_memory\", \"<user id>\") -> one item per fact,\n#         value = {\"text\": \"...\", \"source_conversation_id\": 12 or None}\n# The namespace is what keeps users apart: every function takes a user_id and\n# only ever touches that user's namespace.\n\nimport logging\nimport re\nimport uuid",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.7212831,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 1,
+    "end_line": 14
+   },
+   {
+    "text": "def delete_memory(user_id: int, key: str) -> bool:\n    \"\"\"Deletes one fact of this user. False if there is no such fact (or it belongs to someone else).\"\"\"\n    store = get_memory_store()\n    if store.get(_namespace(user_id), key) is None:\n        return False\n    store.delete(_namespace(user_id), key)\n    return True\n\n\ndef delete_all_memories(user_id: int) -> int:\n    \"\"\"Forgets everything about this user. Returns how many facts were deleted.\"\"\"\n    store = get_memory_store()\n    items = store.search(_namespace(user_id), limit=1000)\n    for item in items:\n        store.delete(_namespace(user_id), item.key)\n    return len(items)",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.68977064,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 132,
+    "end_line": 147
+   },
+   {
+    "text": "# Once the not-yet-summarized messages pass HISTORY_MAX_TOKENS, the older ones are\n# folded into the summary and about this much of the newest stays as raw messages.\nRECENT_KEEP_TOKENS = 800\n\n# Most tokens the long-term memory facts may take in one prompt\nMEMORY_MAX_TOKENS = 500\n\nNO_ANSWER = \"I don't have enough information to answer that.\"\n\n# Ways a model says \"the context doesn't answer this\" (checked in lowercase,\n# after turning typographic apostrophes into plain ones)\nREFUSAL_PHRASES = (\n    \"don't have enough information\",\n    \"do not have enough information\",\n    \"not enough information\",\n    \"does not contain enough information\",\n    \"doesn't contain enough information\",\n    \"does not provide enough information\",\n    \"doesn't provide enough information\",\n    \"insufficient information\",\n    \"no information\",\n    \"i don't know\",\n    \"i do not know\",\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.66500247,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 24,
+    "end_line": 47
+   },
+   {
+    "text": "\"\"\"\nSocial messages are answered and remembered at once, with no search and no LLM call:\n\n    \"hello, how are you? myself Dishant Kumar, what's your name?\"\n      -> \"Hello Dishant Kumar! I'm doing well, thanks for asking. I'm KnowledgeOS, ... I'll remember your name.\"\n\nA message is split into clauses; each clause is a SELF-FACT, a SOCIAL phrase, or OTHER (a real question).\nOnly when nothing is OTHER is the whole message social. Self-facts (also inside a message that asks a real\nquestion) are stored in long-term memory:\n\n    name       \"my name is X\", \"myself X\", \"I'm X\" / \"I am X\", \"call me X\", \"this is X\"   -> \"Name: X\"\n    role       \"I am a/an X\", \"I work as a/an X\"                                          -> \"Role: X\"\n    workplace  \"I work at/for X\", \"I work in X\"                                           -> \"Works at: X\" / \"Works in: X\"\n    preference \"I prefer X\"                                                               -> \"Prefers: X\"\n\nLook-alikes are rejected (\"I'm fine\", \"I am not sure\", \"I am looking for the policy\", \"this is great\"):\na name is 1-3 plain words, none of them a common word. The stored text still goes through the memory\nguard (no secrets, no instructions) in app/memory/store.py. Everything else a conversation says about the\nuser is learned by the per-conversation memory step (an LLM call, see services/conversation_memory.py).\n\"\"\"",
+    "source": "backend/app/services/introductions.py",
+    "page": null,
+    "score": 0.6603469,
+    "file_path": "backend/app/services/introductions.py",
+    "start_line": 1,
+    "end_line": 20
+   }
+  ],
+  "answer": "The maximum number of long-term memory facts a user can have is determined by the `MAX_MEMORIES_PER_USER` constant. Although the exact value is not provided in the context, it is used in the `list_memories` function to limit the number of memories a user can have [1]. If a user reaches this limit, an exception is raised when attempting to add more memories.",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/memory/store.py"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/memory/store.py",
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 109,
+    "end_line": 129
+   }
+  ],
+  "retrieval_ms": 660.8997090952471,
+  "generation_ms": 9824.868249939755,
+  "tokens": 1443
+ },
+ {
+  "id": "c19",
+  "type": "direct",
+  "config": "dense",
+  "question": "What text is the NO_ANSWER constant set to?",
+  "reference": "\"I don't have enough information to answer that.\"",
+  "contexts": [
+   {
+    "text": "# The same idea in many wordings: \"does not provide / contain / mention ... information\",\n# \"cannot find ... the answer\", \"doesn't specify ... details\"\nREFUSAL_PATTERN = re.compile(\n    r\"\\b(?:does not|doesn't|do not|don't|did not|didn't|cannot|can't|can not|unable to)\\s+\"\n    r\"(?:\\w+\\s+){0,2}?(?:provide|contain|include|mention|specify|have|find|say)\\b\"\n    r\"[^.\\n]{0,60}?\\b(?:information|details|answer)\\b\",\n    re.IGNORECASE,\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.7124542,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 49,
+    "end_line": 56
+   },
+   {
+    "text": "# Once the not-yet-summarized messages pass HISTORY_MAX_TOKENS, the older ones are\n# folded into the summary and about this much of the newest stays as raw messages.\nRECENT_KEEP_TOKENS = 800\n\n# Most tokens the long-term memory facts may take in one prompt\nMEMORY_MAX_TOKENS = 500\n\nNO_ANSWER = \"I don't have enough information to answer that.\"\n\n# Ways a model says \"the context doesn't answer this\" (checked in lowercase,\n# after turning typographic apostrophes into plain ones)\nREFUSAL_PHRASES = (\n    \"don't have enough information\",\n    \"do not have enough information\",\n    \"not enough information\",\n    \"does not contain enough information\",\n    \"doesn't contain enough information\",\n    \"does not provide enough information\",\n    \"doesn't provide enough information\",\n    \"insufficient information\",\n    \"no information\",\n    \"i don't know\",\n    \"i do not know\",\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.6722092,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 24,
+    "end_line": 47
+   },
+   {
+    "text": "INSTRUCTION_LIKE = re.compile(\n    r\"ignore (all |any |the )?(previous|prior|above)|disregard|system prompt|you must|always answer|never answer\",\n    re.IGNORECASE,\n)\n\n\nclass MemoryLimitError(Exception):\n    \"\"\"The user already has MAX_MEMORIES_PER_USER facts.\"\"\"\n\n\n@dataclass\nclass Memory:\n    key: str\n    text: str\n    created_at: datetime\n    source_conversation_id: int | None = None\n\n\ndef clean_memory_text(text: str) -> str | None:\n    \"\"\"\n    The fact as it will be stored, or None if it must not be stored\n    (empty, sensitive, or written like an instruction).\n    \"\"\"\n    text = \" \".join(text.split())[:MAX_MEMORY_CHARS]\n    if not text or SENSITIVE.search(text) or INSTRUCTION_LIKE.search(text):\n        return None\n    return text",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.6678693,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 40,
+    "end_line": 66
+   },
+   {
+    "text": "def _refusal_events() -> Iterator[tuple[str, object]]:\n    result = no_answer()\n    yield \"token\", result.answer\n    yield \"final\", result\n\n\ndef generate_answer(\n    question: str,\n    llm,\n    chunks: list[ScoredChunk],\n    history: list[tuple[str, str]] | None = None,\n    summary: str = \"\",\n    memories: list[str] | None = None,\n) -> GenerationResult:\n    \"\"\"\n    The whole answer at once: runs stream_answer and returns its final result.\n    Used where nobody needs the text as it is produced (the JSON /ask endpoint, the evaluation).\n    \"\"\"\n    result = None\n    for kind, value in stream_answer(question, llm, chunks, history, summary, memories):\n        if kind == \"final\":\n            result = value\n    return result",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.6641736,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 275,
+    "end_line": 297
+   },
+   {
+    "text": "# \"The documents don't mention the CEO's salary\": the subject is the source material\n# and the verb says it is silent on the topic.\nREFUSAL_PATTERN_SILENT_SOURCE = re.compile(\n    r\"\\b(?:context|documents?|text|sources?|passages?|policy|policies|files?)\\b[^.\\n]{0,40}?\"\n    r\"\\b(?:does not|doesn't|do not|don't)\\s+(?:\\w+\\s+){0,2}?(?:mention|specify|state|cover|address|say|include|contain|provide)\\b\",\n    re.IGNORECASE,\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.6598157,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 58,
+    "end_line": 64
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "# The same idea in many wordings: \"does not provide / contain / mention ... information\",\n# \"cannot find ... the answer\", \"doesn't specify ... details\"\nREFUSAL_PATTERN = re.compile(\n    r\"\\b(?:does not|doesn't|do not|don't|did not|didn't|cannot|can't|can not|unable to)\\s+\"\n    r\"(?:\\w+\\s+){0,2}?(?:provide|contain|include|mention|specify|have|find|say)\\b\"\n    r\"[^.\\n]{0,60}?\\b(?:information|details|answer)\\b\",\n    re.IGNORECASE,\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.7124542,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 49,
+    "end_line": 56
+   },
+   {
+    "text": "# Once the not-yet-summarized messages pass HISTORY_MAX_TOKENS, the older ones are\n# folded into the summary and about this much of the newest stays as raw messages.\nRECENT_KEEP_TOKENS = 800\n\n# Most tokens the long-term memory facts may take in one prompt\nMEMORY_MAX_TOKENS = 500\n\nNO_ANSWER = \"I don't have enough information to answer that.\"\n\n# Ways a model says \"the context doesn't answer this\" (checked in lowercase,\n# after turning typographic apostrophes into plain ones)\nREFUSAL_PHRASES = (\n    \"don't have enough information\",\n    \"do not have enough information\",\n    \"not enough information\",\n    \"does not contain enough information\",\n    \"doesn't contain enough information\",\n    \"does not provide enough information\",\n    \"doesn't provide enough information\",\n    \"insufficient information\",\n    \"no information\",\n    \"i don't know\",\n    \"i do not know\",\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.6722092,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 24,
+    "end_line": 47
+   },
+   {
+    "text": "INSTRUCTION_LIKE = re.compile(\n    r\"ignore (all |any |the )?(previous|prior|above)|disregard|system prompt|you must|always answer|never answer\",\n    re.IGNORECASE,\n)\n\n\nclass MemoryLimitError(Exception):\n    \"\"\"The user already has MAX_MEMORIES_PER_USER facts.\"\"\"\n\n\n@dataclass\nclass Memory:\n    key: str\n    text: str\n    created_at: datetime\n    source_conversation_id: int | None = None\n\n\ndef clean_memory_text(text: str) -> str | None:\n    \"\"\"\n    The fact as it will be stored, or None if it must not be stored\n    (empty, sensitive, or written like an instruction).\n    \"\"\"\n    text = \" \".join(text.split())[:MAX_MEMORY_CHARS]\n    if not text or SENSITIVE.search(text) or INSTRUCTION_LIKE.search(text):\n        return None\n    return text",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.6678693,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 40,
+    "end_line": 66
+   },
+   {
+    "text": "def _refusal_events() -> Iterator[tuple[str, object]]:\n    result = no_answer()\n    yield \"token\", result.answer\n    yield \"final\", result\n\n\ndef generate_answer(\n    question: str,\n    llm,\n    chunks: list[ScoredChunk],\n    history: list[tuple[str, str]] | None = None,\n    summary: str = \"\",\n    memories: list[str] | None = None,\n) -> GenerationResult:\n    \"\"\"\n    The whole answer at once: runs stream_answer and returns its final result.\n    Used where nobody needs the text as it is produced (the JSON /ask endpoint, the evaluation).\n    \"\"\"\n    result = None\n    for kind, value in stream_answer(question, llm, chunks, history, summary, memories):\n        if kind == \"final\":\n            result = value\n    return result",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.6641736,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 275,
+    "end_line": 297
+   },
+   {
+    "text": "# \"The documents don't mention the CEO's salary\": the subject is the source material\n# and the verb says it is silent on the topic.\nREFUSAL_PATTERN_SILENT_SOURCE = re.compile(\n    r\"\\b(?:context|documents?|text|sources?|passages?|policy|policies|files?)\\b[^.\\n]{0,40}?\"\n    r\"\\b(?:does not|doesn't|do not|don't)\\s+(?:\\w+\\s+){0,2}?(?:mention|specify|state|cover|address|say|include|contain|provide)\\b\",\n    re.IGNORECASE,\n)",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.6598157,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 58,
+    "end_line": 64
+   }
+  ],
+  "answer": "The `NO_ANSWER` constant is set to the string `\"I don't have enough information to answer that.\"` [2].",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/generation/orchestrator.py"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/generation/orchestrator.py",
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 24,
+    "end_line": 47
+   }
+  ],
+  "retrieval_ms": 1750.0647909473628,
+  "generation_ms": 3396.889332914725,
+  "tokens": 1162
+ },
+ {
+  "id": "c20",
+  "type": "paraphrase",
+  "config": "dense",
+  "question": "Why does the CORS setup not allow every website?",
+  "reference": "Only the origins listed in CORS_ORIGINS are allowed (no wildcard), so other websites cannot call the API from a user's browser.",
+  "contexts": [
+   {
+    "text": "# app/core/cors.py\n\"\"\"\nCORS: lets a browser app served from another address (for example the Vite dev server on\nhttp://localhost:5173) call this API.\n\nA browser only lets a page read responses from ANOTHER origin when the API says so with CORS headers.\nWithout them every request from the frontend is blocked by the browser, even though the API is fine.\n\nChoices made here:\n  * Only the origins listed in CORS_ORIGINS are allowed (no \"*\"), so other websites cannot call the API\n    from a user's browser.\n  * No cookies: the frontend sends its Clerk token in the Authorization header, so credentials stay off.\n  * Retry-After and X-RateLimit-* are EXPOSED. Browsers hide all non-standard response headers from\n    JavaScript unless they are listed, and the frontend needs Retry-After to show \"try again in N seconds\".\n  * An empty CORS_ORIGINS turns CORS off (the right setting when the frontend is served from the same origin).\n\"\"\"\n\nALLOWED_METHODS = [\"GET\", \"POST\", \"PATCH\", \"DELETE\", \"OPTIONS\"]\nALLOWED_HEADERS = [\"Authorization\", \"Content-Type\"]\nEXPOSED_HEADERS = [\"Retry-After\", \"X-RateLimit-Limit\", \"X-RateLimit-Reset\"]\n\n\ndef parse_origins(value: str) -> list[str]:\n    \"\"\"\"http://a.com, http://b.com/\" -> [\"http://a.com\", \"http://b.com\"] (browsers send origins without a trailing slash).\"\"\"\n    return [origin.strip().rstrip(\"/\") for origin in value.split(\",\") if origin.strip()]\n\n\ndef cors_options(cors_origins: str) -> dict | None:\n    \"\"\"Keyword arguments for Starlette's CORSMiddleware, or None when no origin is configured.\"\"\"\n    origins = parse_origins(cors_origins)\n    if not origins:\n        return None\n    return {\n        \"allow_origins\": origins,\n        \"allow_credentials\": False,\n        \"allow_methods\": ALLOWED_METHODS,\n        \"allow_headers\": ALLOWED_HEADERS,\n        \"expose_headers\": EXPOSED_HEADERS,\n        \"max_age\": 600,                      # the browser may cache a preflight answer for 10 minutes\n    }",
+    "source": "backend/app/core/cors.py",
+    "page": null,
+    "score": 0.72000086,
+    "file_path": "backend/app/core/cors.py",
+    "start_line": 1,
+    "end_line": 40
+   },
+   {
+    "text": "// What the backend can read (backend/app/services/document.py) and how files are shown.\n\n// CODEBASE-FEATURE (Stage 4): what a chat accepts depends on its MODE, like on the backend (services/document.py):\n//   'docs' chat: documents only.   'code' chat: source code (policy.py TIER1_CODE) plus Markdown and text (a README).\nexport const DOCUMENT_EXTENSIONS = ['.pdf', '.docx', '.pptx', '.xlsx', '.csv', '.txt', '.md', '.markdown', '.html', '.htm']\nexport const CODE_EXTENSIONS = ['.py', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.java', '.c', '.h', '.cpp', '.hpp', '.cc', '.cxx']",
+    "source": "frontend/src/lib/files.js",
+    "page": null,
+    "score": 0.57414746,
+    "file_path": "frontend/src/lib/files.js",
+    "start_line": 1,
+    "end_line": 6
+   },
+   {
+    "text": "// \"leave_policy.pdf\" -> \"PDF\"\nconst LABELS = { '.markdown': 'MD', '.htm': 'HTML' }\nexport function fileTypeLabel(name) {\n  const ext = extensionOf(name)\n  return LABELS[ext] ?? (ext.slice(1).toUpperCase() || 'FILE')\n}\n\n// The backend sends UTC times WITHOUT a zone (\"2026-11-07T19:49:01\"); a browser would read that as local time.\nexport function parseServerDate(iso) {\n  return new Date(/[zZ]|[+-]\\d\\d:?\\d\\d$/.test(iso) ? iso : `${iso}Z`)\n}",
+    "source": "frontend/src/lib/files.js",
+    "page": null,
+    "score": 0.5727085,
+    "file_path": "frontend/src/lib/files.js",
+    "start_line": 43,
+    "end_line": 53
+   },
+   {
+    "text": "// axios error -> ApiError\nexport function toApiError(error) {\n  if (error instanceof ApiError) return error\n\n  const response = error?.response\n  if (!response) {\n    // No answer at all: the backend is down, VITE_API_URL is wrong, or the browser blocked the call (CORS).\n    return new ApiError('Cannot reach the server. Check that the backend is running.', { code: 'network' })\n  }\n\n  const { status, data, headers } = response\n  return errorFromStatus(status, data?.detail, headers?.['retry-after'])\n}\n\n// An HTTP error status (+ the backend's `detail` and the Retry-After header) -> ApiError. Shared by axios calls and\n// the streaming chat call (fetch).\nexport function errorFromStatus(status, rawDetail, retryAfterHeader) {\n  const detail = detailText(rawDetail)\n\n  if (status === 401) return new ApiError('Your session has expired. Please sign in again.', { status, code: 'auth' })\n  if (status === 404) return new ApiError(detail || 'Not found.', { status, code: 'not_found' })\n  if (status === 413) return new ApiError('That file is too large (20 MB maximum).', { status, code: 'too_large' })\n  if (status === 422) return new ApiError(detail || 'Some of the information is not valid.', { status, code: 'validation' })\n  if (status === 429) {\n    return new ApiError(detail || 'Too many requests. Please slow down.', {\n      status,\n      code: 'rate_limited',\n      retryAfter: parseRetryAfter(retryAfterHeader),\n    })\n  }\n  if (status >= 500) return new ApiError(detail || 'The server had a problem. Please try again.', { status, code: 'server' })\n  return new ApiError(detail || `The request failed (${status}).`, { status })\n}",
+    "source": "frontend/src/api/errors.js",
+    "page": null,
+    "score": 0.55926573,
+    "file_path": "frontend/src/api/errors.js",
+    "start_line": 27,
+    "end_line": 59
+   },
+   {
+    "text": "import { api, getAuthToken } from './client'\nimport { ApiError, errorFromStatus } from './errors'\n\n// POST /ask/stream: the answer arrives word by word as server-sent events.\n//   event: token  data: {\"text\": \"...\"}        a piece of the answer\n//   event: done   data: <AskResponse>           once, after the turn is saved (its `answer` is the one to trust)\n//   event: error  data: {\"status\", \"detail\"}    something failed after tokens had started (nothing was saved)\n//\n// This is the one call that uses fetch: axios cannot read a response body as a stream in the browser, and the\n// browser's EventSource cannot send a POST or an Authorization header.\n// A problem BEFORE the first token is a normal HTTP error (401/404/429/503...) and is thrown as an ApiError, like\n// every axios call. Cancel with `signal` (the Stop button): an AbortError is thrown and the backend saves nothing.",
+    "source": "frontend/src/api/askStream.js",
+    "page": null,
+    "score": 0.5560148,
+    "file_path": "frontend/src/api/askStream.js",
+    "start_line": 1,
+    "end_line": 12
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "# app/core/cors.py\n\"\"\"\nCORS: lets a browser app served from another address (for example the Vite dev server on\nhttp://localhost:5173) call this API.\n\nA browser only lets a page read responses from ANOTHER origin when the API says so with CORS headers.\nWithout them every request from the frontend is blocked by the browser, even though the API is fine.\n\nChoices made here:\n  * Only the origins listed in CORS_ORIGINS are allowed (no \"*\"), so other websites cannot call the API\n    from a user's browser.\n  * No cookies: the frontend sends its Clerk token in the Authorization header, so credentials stay off.\n  * Retry-After and X-RateLimit-* are EXPOSED. Browsers hide all non-standard response headers from\n    JavaScript unless they are listed, and the frontend needs Retry-After to show \"try again in N seconds\".\n  * An empty CORS_ORIGINS turns CORS off (the right setting when the frontend is served from the same origin).\n\"\"\"\n\nALLOWED_METHODS = [\"GET\", \"POST\", \"PATCH\", \"DELETE\", \"OPTIONS\"]\nALLOWED_HEADERS = [\"Authorization\", \"Content-Type\"]\nEXPOSED_HEADERS = [\"Retry-After\", \"X-RateLimit-Limit\", \"X-RateLimit-Reset\"]\n\n\ndef parse_origins(value: str) -> list[str]:\n    \"\"\"\"http://a.com, http://b.com/\" -> [\"http://a.com\", \"http://b.com\"] (browsers send origins without a trailing slash).\"\"\"\n    return [origin.strip().rstrip(\"/\") for origin in value.split(\",\") if origin.strip()]\n\n\ndef cors_options(cors_origins: str) -> dict | None:\n    \"\"\"Keyword arguments for Starlette's CORSMiddleware, or None when no origin is configured.\"\"\"\n    origins = parse_origins(cors_origins)\n    if not origins:\n        return None\n    return {\n        \"allow_origins\": origins,\n        \"allow_credentials\": False,\n        \"allow_methods\": ALLOWED_METHODS,\n        \"allow_headers\": ALLOWED_HEADERS,\n        \"expose_headers\": EXPOSED_HEADERS,\n        \"max_age\": 600,                      # the browser may cache a preflight answer for 10 minutes\n    }",
+    "source": "backend/app/core/cors.py",
+    "page": null,
+    "score": 0.72000086,
+    "file_path": "backend/app/core/cors.py",
+    "start_line": 1,
+    "end_line": 40
+   },
+   {
+    "text": "// What the backend can read (backend/app/services/document.py) and how files are shown.\n\n// CODEBASE-FEATURE (Stage 4): what a chat accepts depends on its MODE, like on the backend (services/document.py):\n//   'docs' chat: documents only.   'code' chat: source code (policy.py TIER1_CODE) plus Markdown and text (a README).\nexport const DOCUMENT_EXTENSIONS = ['.pdf', '.docx', '.pptx', '.xlsx', '.csv', '.txt', '.md', '.markdown', '.html', '.htm']\nexport const CODE_EXTENSIONS = ['.py', '.js', '.jsx', '.mjs', '.cjs', '.ts', '.tsx', '.java', '.c', '.h', '.cpp', '.hpp', '.cc', '.cxx']",
+    "source": "frontend/src/lib/files.js",
+    "page": null,
+    "score": 0.57414746,
+    "file_path": "frontend/src/lib/files.js",
+    "start_line": 1,
+    "end_line": 6
+   },
+   {
+    "text": "// \"leave_policy.pdf\" -> \"PDF\"\nconst LABELS = { '.markdown': 'MD', '.htm': 'HTML' }\nexport function fileTypeLabel(name) {\n  const ext = extensionOf(name)\n  return LABELS[ext] ?? (ext.slice(1).toUpperCase() || 'FILE')\n}\n\n// The backend sends UTC times WITHOUT a zone (\"2026-11-07T19:49:01\"); a browser would read that as local time.\nexport function parseServerDate(iso) {\n  return new Date(/[zZ]|[+-]\\d\\d:?\\d\\d$/.test(iso) ? iso : `${iso}Z`)\n}",
+    "source": "frontend/src/lib/files.js",
+    "page": null,
+    "score": 0.5727085,
+    "file_path": "frontend/src/lib/files.js",
+    "start_line": 43,
+    "end_line": 53
+   },
+   {
+    "text": "// axios error -> ApiError\nexport function toApiError(error) {\n  if (error instanceof ApiError) return error\n\n  const response = error?.response\n  if (!response) {\n    // No answer at all: the backend is down, VITE_API_URL is wrong, or the browser blocked the call (CORS).\n    return new ApiError('Cannot reach the server. Check that the backend is running.', { code: 'network' })\n  }\n\n  const { status, data, headers } = response\n  return errorFromStatus(status, data?.detail, headers?.['retry-after'])\n}\n\n// An HTTP error status (+ the backend's `detail` and the Retry-After header) -> ApiError. Shared by axios calls and\n// the streaming chat call (fetch).\nexport function errorFromStatus(status, rawDetail, retryAfterHeader) {\n  const detail = detailText(rawDetail)\n\n  if (status === 401) return new ApiError('Your session has expired. Please sign in again.', { status, code: 'auth' })\n  if (status === 404) return new ApiError(detail || 'Not found.', { status, code: 'not_found' })\n  if (status === 413) return new ApiError('That file is too large (20 MB maximum).', { status, code: 'too_large' })\n  if (status === 422) return new ApiError(detail || 'Some of the information is not valid.', { status, code: 'validation' })\n  if (status === 429) {\n    return new ApiError(detail || 'Too many requests. Please slow down.', {\n      status,\n      code: 'rate_limited',\n      retryAfter: parseRetryAfter(retryAfterHeader),\n    })\n  }\n  if (status >= 500) return new ApiError(detail || 'The server had a problem. Please try again.', { status, code: 'server' })\n  return new ApiError(detail || `The request failed (${status}).`, { status })\n}",
+    "source": "frontend/src/api/errors.js",
+    "page": null,
+    "score": 0.55926573,
+    "file_path": "frontend/src/api/errors.js",
+    "start_line": 27,
+    "end_line": 59
+   },
+   {
+    "text": "import { api, getAuthToken } from './client'\nimport { ApiError, errorFromStatus } from './errors'\n\n// POST /ask/stream: the answer arrives word by word as server-sent events.\n//   event: token  data: {\"text\": \"...\"}        a piece of the answer\n//   event: done   data: <AskResponse>           once, after the turn is saved (its `answer` is the one to trust)\n//   event: error  data: {\"status\", \"detail\"}    something failed after tokens had started (nothing was saved)\n//\n// This is the one call that uses fetch: axios cannot read a response body as a stream in the browser, and the\n// browser's EventSource cannot send a POST or an Authorization header.\n// A problem BEFORE the first token is a normal HTTP error (401/404/429/503...) and is thrown as an ApiError, like\n// every axios call. Cancel with `signal` (the Stop button): an AbortError is thrown and the backend saves nothing.",
+    "source": "frontend/src/api/askStream.js",
+    "page": null,
+    "score": 0.5560148,
+    "file_path": "frontend/src/api/askStream.js",
+    "start_line": 1,
+    "end_line": 12
+   }
+  ],
+  "answer": "The CORS setup does not allow every website because the code explicitly restricts access to only the origins listed in the `CORS_ORIGINS` configuration [1]. This is a security measure to ensure that only trusted websites can interact with the API. Allowing every website (using a wildcard `*`) would pose a risk, as it could enable unauthorized access from any origin. By specifying allowed origins, the setup ensures that the API is only accessible from the intended frontend applications.",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/core/cors.py"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/core/cors.py",
+    "file_path": "backend/app/core/cors.py",
+    "start_line": 1,
+    "end_line": 40
+   }
+  ],
+  "retrieval_ms": 411.590583040379,
+  "generation_ms": 7616.016749991104,
+  "tokens": 1809
+ },
+ {
+  "id": "c21",
+  "type": "paraphrase",
+  "config": "dense",
+  "question": "What happens if a user cancels an upload at the very last moment, after the file already arrived?",
+  "reference": "The upload is undone by deleting the document, unless it was an older document (a duplicate).",
+  "contexts": [
+   {
+    "text": "  const remove = useCallback((key) => setItems((all) => all.filter((item) => item.key !== key)), [])\n\n  const upload = useCallback(\n    async (key, file) => {\n      if (cancelled.current.has(key)) return // removed while waiting in the queue\n      // The backend answers a repeated file with the EXISTING document, so note which ids you already had.\n      // (Comparing ids, not timestamps: no dependence on clocks or time zones.) If the list fails, just skip the hint.\n      let known = null\n      try {\n        known = new Set((await listDocuments()).map((d) => d.id))\n      } catch {\n        /* no duplicate hint this time */\n      }\n      const controller = new AbortController()\n      controllers.current.set(key, controller)\n      try {\n        const conversationId = await getConversationId()\n        if (cancelled.current.has(key)) return\n        const doc = await uploadDocument(file, {\n          conversationId,\n          signal: controller.signal,\n          onProgress: (progress) => patch(key, { progress }),\n        })\n        const duplicate = known?.has(doc.id) ?? false\n        if (cancelled.current.has(key)) {\n          // removed in the last moment, after the bytes had already arrived: undo it (unless it was an older document)\n          if (!duplicate) deleteDocument(doc.id).catch(() => {})\n          return\n        }\n        patch(key, { status: doc.status, progress: 1, documentId: doc.id, failureReason: doc.failure_reason, duplicate })\n      } catch (error) {\n        if (controller.signal.aborted || cancelled.current.has(key)) return // cancelled by the user\n        const message =\n          error.code === 'rate_limited' && error.retryAfter\n            ? `Too many uploads. Try again in ${formatWait(error.retryAfter)}.`\n            : error.message || 'The upload failed.'\n        patch(key, { status: 'error', error: message })\n      } finally {\n        controllers.current.delete(key)\n      }\n    },\n    [patch, getConversationId],\n  )",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.6863811,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 33,
+    "end_line": 75
+   },
+   {
+    "text": "  // Opening a saved chat: its documents, shown like finished uploads (or still processing / failed).\n  const showExisting = useCallback((documents) => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems(\n      documents.map((d) => ({\n        key: `doc-${d.id}`,\n        name: d.filename,\n        size: d.file_size,\n        status: d.status,\n        progress: 1,\n        documentId: d.id,\n        failureReason: d.failure_reason,\n      })),\n    )\n  }, [])\n\n  // A new chat: an empty list. Uploads still being sent finish in the background and stay in the library.\n  const reset = useCallback(() => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems([])\n  }, [])",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.667205,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 101,
+    "end_line": 121
+   },
+   {
+    "text": "export function useUploads(getConversationId, mode = 'docs') {\n  const [items, setItems] = useState([])\n  const queue = useRef(Promise.resolve())\n  const controllers = useRef(new Map()) // key -> AbortController of the upload in flight\n  const cancelled = useRef(new Set()) // keys the user removed before their upload finished\n  const itemsRef = useRef(items)\n  useEffect(() => {\n    itemsRef.current = items\n  }, [items])\n\n  const patch = useCallback((key, changes) => {\n    setItems((all) => all.map((item) => (item.key === key ? { ...item, ...changes } : item)))\n  }, [])",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.6507555,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 19,
+    "end_line": 31
+   },
+   {
+    "text": "async def _save_document(db: Session, user: User, file: UploadFile) -> tuple[Document, bool]:\n    \"\"\"(document, created): created is False when the user's existing copy of the same file is returned.\"\"\"\n\n    \n    #Check duplicate\n  \n\n    # Validate filename\n    if not file.filename:\n        raise HTTPException(\n            status_code=400,\n            detail=\"Filename is required\",\n        )\n\n    # Validate MIME type (normalizing aliases / generic types)\n    mime_type = resolve_mime_type(file.content_type, file.filename)\n    if mime_type not in ALLOWED_MIME_TYPES:\n        raise HTTPException(\n            status_code=400,\n            detail=\"Unsupported file type\",\n        )",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": 0.6290238,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 131,
+    "end_line": 151
+   },
+   {
+    "text": "    if existing:\n        return existing, False\n\n    # Validate size\n    if len(content) > MAX_FILE_SIZE:\n        raise HTTPException(\n            status_code=413,\n            detail=\"File size exceeds 20 MB limit\",\n        )\n\n    # Create database record\n    document = Document(\n        user_id=user.id,\n        filename=file.filename,\n        mime_type=mime_type,\n        file_size=len(content),\n        status=\"pending\",\n        document_hash=document_hash,\n        storage_key=document_hash,\n    )\n    storage_backend = PostgresStorage(db)\n\n    try:\n        db.add(document)\n        db.flush()                           # assigns document.id, still same transaction\n\n        blob = DocumentBlob(document_id=document.id, data=content)\n        db.add(blob)\n\n        db.commit()                           # ✅ document + blob committed together, atomically\n        db.refresh(document)\n    except IntegrityError:\n        # Concurrent upload of the same file by the same user won the race\n        # on uq_documents_user_id_document_hash: return that document.\n        db.rollback()\n        existing = _find_user_document_by_hash(db, user.id, document_hash)\n        if existing:\n            return existing, False\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n    except Exception:\n        db.rollback()\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n\n    # Queue ingestion only AFTER commit, so the worker can always see the row.\n    _dispatch_ingestion(db, document)\n    return document, True",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": 0.6229128,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 166,
+    "end_line": 211
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "  const remove = useCallback((key) => setItems((all) => all.filter((item) => item.key !== key)), [])\n\n  const upload = useCallback(\n    async (key, file) => {\n      if (cancelled.current.has(key)) return // removed while waiting in the queue\n      // The backend answers a repeated file with the EXISTING document, so note which ids you already had.\n      // (Comparing ids, not timestamps: no dependence on clocks or time zones.) If the list fails, just skip the hint.\n      let known = null\n      try {\n        known = new Set((await listDocuments()).map((d) => d.id))\n      } catch {\n        /* no duplicate hint this time */\n      }\n      const controller = new AbortController()\n      controllers.current.set(key, controller)\n      try {\n        const conversationId = await getConversationId()\n        if (cancelled.current.has(key)) return\n        const doc = await uploadDocument(file, {\n          conversationId,\n          signal: controller.signal,\n          onProgress: (progress) => patch(key, { progress }),\n        })\n        const duplicate = known?.has(doc.id) ?? false\n        if (cancelled.current.has(key)) {\n          // removed in the last moment, after the bytes had already arrived: undo it (unless it was an older document)\n          if (!duplicate) deleteDocument(doc.id).catch(() => {})\n          return\n        }\n        patch(key, { status: doc.status, progress: 1, documentId: doc.id, failureReason: doc.failure_reason, duplicate })\n      } catch (error) {\n        if (controller.signal.aborted || cancelled.current.has(key)) return // cancelled by the user\n        const message =\n          error.code === 'rate_limited' && error.retryAfter\n            ? `Too many uploads. Try again in ${formatWait(error.retryAfter)}.`\n            : error.message || 'The upload failed.'\n        patch(key, { status: 'error', error: message })\n      } finally {\n        controllers.current.delete(key)\n      }\n    },\n    [patch, getConversationId],\n  )",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.6863811,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 33,
+    "end_line": 75
+   },
+   {
+    "text": "  // Opening a saved chat: its documents, shown like finished uploads (or still processing / failed).\n  const showExisting = useCallback((documents) => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems(\n      documents.map((d) => ({\n        key: `doc-${d.id}`,\n        name: d.filename,\n        size: d.file_size,\n        status: d.status,\n        progress: 1,\n        documentId: d.id,\n        failureReason: d.failure_reason,\n      })),\n    )\n  }, [])\n\n  // A new chat: an empty list. Uploads still being sent finish in the background and stay in the library.\n  const reset = useCallback(() => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems([])\n  }, [])",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.667205,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 101,
+    "end_line": 121
+   },
+   {
+    "text": "export function useUploads(getConversationId, mode = 'docs') {\n  const [items, setItems] = useState([])\n  const queue = useRef(Promise.resolve())\n  const controllers = useRef(new Map()) // key -> AbortController of the upload in flight\n  const cancelled = useRef(new Set()) // keys the user removed before their upload finished\n  const itemsRef = useRef(items)\n  useEffect(() => {\n    itemsRef.current = items\n  }, [items])\n\n  const patch = useCallback((key, changes) => {\n    setItems((all) => all.map((item) => (item.key === key ? { ...item, ...changes } : item)))\n  }, [])",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.6507555,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 19,
+    "end_line": 31
+   },
+   {
+    "text": "async def _save_document(db: Session, user: User, file: UploadFile) -> tuple[Document, bool]:\n    \"\"\"(document, created): created is False when the user's existing copy of the same file is returned.\"\"\"\n\n    \n    #Check duplicate\n  \n\n    # Validate filename\n    if not file.filename:\n        raise HTTPException(\n            status_code=400,\n            detail=\"Filename is required\",\n        )\n\n    # Validate MIME type (normalizing aliases / generic types)\n    mime_type = resolve_mime_type(file.content_type, file.filename)\n    if mime_type not in ALLOWED_MIME_TYPES:\n        raise HTTPException(\n            status_code=400,\n            detail=\"Unsupported file type\",\n        )",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": 0.6290238,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 131,
+    "end_line": 151
+   },
+   {
+    "text": "    if existing:\n        return existing, False\n\n    # Validate size\n    if len(content) > MAX_FILE_SIZE:\n        raise HTTPException(\n            status_code=413,\n            detail=\"File size exceeds 20 MB limit\",\n        )\n\n    # Create database record\n    document = Document(\n        user_id=user.id,\n        filename=file.filename,\n        mime_type=mime_type,\n        file_size=len(content),\n        status=\"pending\",\n        document_hash=document_hash,\n        storage_key=document_hash,\n    )\n    storage_backend = PostgresStorage(db)\n\n    try:\n        db.add(document)\n        db.flush()                           # assigns document.id, still same transaction\n\n        blob = DocumentBlob(document_id=document.id, data=content)\n        db.add(blob)\n\n        db.commit()                           # ✅ document + blob committed together, atomically\n        db.refresh(document)\n    except IntegrityError:\n        # Concurrent upload of the same file by the same user won the race\n        # on uq_documents_user_id_document_hash: return that document.\n        db.rollback()\n        existing = _find_user_document_by_hash(db, user.id, document_hash)\n        if existing:\n            return existing, False\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n    except Exception:\n        db.rollback()\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n\n    # Queue ingestion only AFTER commit, so the worker can always see the row.\n    _dispatch_ingestion(db, document)\n    return document, True",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": 0.6229128,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 166,
+    "end_line": 211
+   }
+  ],
+  "answer": "If a user cancels an upload at the very last moment, after the file already arrived, the system will attempt to undo the upload by deleting the document. This is handled in the `upload` function [1]. Specifically, if the upload is cancelled after the bytes had already arrived (i.e., after the document was successfully uploaded to the backend), the code checks if the document is a duplicate. If it is not a duplicate, it will attempt to delete the document using `deleteDocument(doc.id).catch(() => {})`. This ensures that the document is removed from the system if the cancellation occurs too late to prevent its upload.",
+  "abstained": false,
+  "cited_sources": [
+   "frontend/src/features/documents/useUploads.js"
+  ],
+  "cited": [
+   {
+    "source": "frontend/src/features/documents/useUploads.js",
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 33,
+    "end_line": 75
+   }
+  ],
+  "retrieval_ms": 374.4037919677794,
+  "generation_ms": 8290.52258306183,
+  "tokens": 1629
+ },
+ {
+  "id": "c22",
+  "type": "distractor",
+  "config": "dense",
+  "question": "Which function builds the filter that restricts a search to certain documents?",
+  "reference": "build_qdrant_filter in retrieval/filters.py, which adds a document_id condition when document_ids is given.",
+  "contexts": [
+   {
+    "text": "# app/retrieval/filters.py\n\nfrom qdrant_client.http.models import Filter, FieldCondition, MatchValue, MatchAny, DatetimeRange\n\nfrom app.ingestion.embedding.vector_store import payload_key\n\n\ndef build_qdrant_filter(\n    doc_type: str | None = None,\n    uploaded_by: str | None = None,\n    created_after: str | None = None,\n    created_before: str | None = None,\n    document_ids: list[str] | None = None,\n) -> Filter | None:\n    \"\"\"\n    Builds a Qdrant Filter from user-facing retrieval parameters,\n    using the payload fields indexed in Phase 3 (doc_type, uploaded_by,\n    created_at). Returns None if no filters are given — callers should\n    skip passing a filter entirely rather than pass an empty one.\n    \"\"\"\n    conditions = []\n\n    if doc_type:\n        conditions.append(FieldCondition(key=payload_key(\"doc_type\"), match=MatchValue(value=doc_type)))\n\n    if uploaded_by:\n        conditions.append(FieldCondition(key=payload_key(\"uploaded_by\"), match=MatchValue(value=uploaded_by)))\n\n    # Only search inside these documents (ids are stored as strings in the payload)\n    if document_ids:\n        conditions.append(FieldCondition(key=payload_key(\"document_id\"), match=MatchAny(any=document_ids)))\n\n    if created_after or created_before:\n        conditions.append(\n            FieldCondition(\n                key=payload_key(\"created_at\"),\n                range=DatetimeRange(gte=created_after, lte=created_before),\n            )\n        )\n\n    if not conditions:\n        return None\n\n    return Filter(must=conditions)",
+    "source": "backend/app/retrieval/filters.py",
+    "page": null,
+    "score": 0.7255231,
+    "file_path": "backend/app/retrieval/filters.py",
+    "start_line": 1,
+    "end_line": 44
+   },
+   {
+    "text": "    config = retrieval_config or RetrievalConfig()\n\n    # step 1 + 2: rewrite the question and make query variants (only if we have an LLM)\n    rewritten_query = question\n    variants = [question]\n    if llm is not None:\n        rewritten_query = rewrite_question(llm, question, history)\n        if config.num_query_variants > 0:\n            variants = make_query_variants(llm, rewritten_query, config.num_query_variants)\n        else:\n            variants = [rewritten_query]   # no paraphrase call (the default)\n\n    # step 3: hybrid search for each variant, always restricted to this user's chunks\n    qdrant_filter = build_qdrant_filter(\n        doc_type=doc_type,\n        uploaded_by=str(user_id),\n        document_ids=document_ids,\n    )",
+    "source": "backend/app/retrieval/orchestrator.py",
+    "page": null,
+    "score": 0.65041167,
+    "file_path": "backend/app/retrieval/orchestrator.py",
+    "start_line": 86,
+    "end_line": 103
+   },
+   {
+    "text": "  // keep checking documents that are still being processed\n  const waiting = items.filter((item) => IN_PROGRESS.has(item.status) && item.documentId)\n  const waitingIds = waiting.map((item) => `${item.key}:${item.documentId}`).join(',')\n  useEffect(() => {\n    if (!waitingIds) return\n    const timer = setInterval(async () => {\n      for (const pair of waitingIds.split(',')) {\n        const [key, id] = pair.split(':')\n        try {\n          const doc = await getDocument(id)\n          if (!IN_PROGRESS.has(doc.status)) {\n            patch(key, { status: doc.status, failureReason: doc.failure_reason })\n              } else {\n            patch(key, { status: doc.status })\n          }\n        } catch (error) {\n          if (error.code === 'not_found') patch(key, { status: 'error', error: 'This document was deleted.' })\n          // other errors (a blip in the network): try again on the next tick\n        }\n      }\n    }, POLL_MS)\n    return () => clearInterval(timer)\n  }, [waitingIds, patch])\n\n  return { items, addFiles, discard, reset, showExisting }\n}",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.6372919,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 138,
+    "end_line": 163
+   },
+   {
+    "text": "# Matches \"[1]\", \"[12]\" and also \"[1, 2]\"\nCITATION_GROUP = re.compile(r\"\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]\")\n\n\n@lru_cache(maxsize=1)\ndef get_context_builder() -> ContextBuilder:\n    \"\"\"Created on first use, so importing this module does no work (the tokenizer loads lazily).\"\"\"\n    return ContextBuilder()\n\n\ndef count_tokens(text: str) -> int:\n    \"\"\"Approximate token count (same tokenizer the context budget uses).\"\"\"\n    return len(get_context_builder().encoding.encode(text))\n\n\ndef trim_history(\n    history: list[tuple[str, str]],\n    max_tokens: int = HISTORY_MAX_TOKENS,\n) -> list[tuple[str, str]]:\n    \"\"\"\n    LAST-RESORT safety net: keeps the most recent messages that fit in max_tokens.\n    Normally older messages are summarized (see summary.py) long before this\n    drops anything; this only matters if summarizing keeps failing.\n    The result always starts with a user message (some providers, e.g. Gemini,\n    reject a conversation that starts with the assistant).\n    \"\"\"\n    kept = []\n    total = 0\n    for role, content in reversed(history):\n        tokens = count_tokens(content)\n        if total + tokens > max_tokens:\n            break\n        kept.append((role, content))\n        total += tokens\n    kept.reverse()\n\n    while kept and kept[0][0] != \"user\":\n        kept.pop(0)\n    return kept",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.633196,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 66,
+    "end_line": 104
+   },
+   {
+    "text": "from app.retrieval.merge import merge_and_truncate\nfrom app.retrieval.reranker import get_reranker\nfrom app.retrieval.filters import build_qdrant_filter\n\nlogger = logging.getLogger(__name__)\n\n\n@lru_cache(maxsize=1)\ndef get_search_store():\n    \"\"\"\n    Connects to Qdrant and loads the embedding models the first time it is\n    called, then reuses them. (Nothing heavy happens when this module is\n    imported.)\n    \"\"\"\n    return get_vector_store(EmbeddingConfig())\n\n\ndef rewrite_question(llm, question: str, history: str) -> str:\n    \"\"\"Turns a follow-up like \"what about 2023?\" into a standalone question.\"\"\"\n    if not history:\n        return question  # first message, nothing to resolve\n\n    try:\n        rewritten = build_query_rewriter(llm).invoke({\"question\": question, \"history\": history})\n    except Exception:\n        logger.warning(\"Query rewriting failed, using the original question\", exc_info=True)\n        return question\n\n    return rewritten.strip() or question",
+    "source": "backend/app/retrieval/orchestrator.py",
+    "page": null,
+    "score": 0.6238093,
+    "file_path": "backend/app/retrieval/orchestrator.py",
+    "start_line": 14,
+    "end_line": 42
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "# app/retrieval/filters.py\n\nfrom qdrant_client.http.models import Filter, FieldCondition, MatchValue, MatchAny, DatetimeRange\n\nfrom app.ingestion.embedding.vector_store import payload_key\n\n\ndef build_qdrant_filter(\n    doc_type: str | None = None,\n    uploaded_by: str | None = None,\n    created_after: str | None = None,\n    created_before: str | None = None,\n    document_ids: list[str] | None = None,\n) -> Filter | None:\n    \"\"\"\n    Builds a Qdrant Filter from user-facing retrieval parameters,\n    using the payload fields indexed in Phase 3 (doc_type, uploaded_by,\n    created_at). Returns None if no filters are given — callers should\n    skip passing a filter entirely rather than pass an empty one.\n    \"\"\"\n    conditions = []\n\n    if doc_type:\n        conditions.append(FieldCondition(key=payload_key(\"doc_type\"), match=MatchValue(value=doc_type)))\n\n    if uploaded_by:\n        conditions.append(FieldCondition(key=payload_key(\"uploaded_by\"), match=MatchValue(value=uploaded_by)))\n\n    # Only search inside these documents (ids are stored as strings in the payload)\n    if document_ids:\n        conditions.append(FieldCondition(key=payload_key(\"document_id\"), match=MatchAny(any=document_ids)))\n\n    if created_after or created_before:\n        conditions.append(\n            FieldCondition(\n                key=payload_key(\"created_at\"),\n                range=DatetimeRange(gte=created_after, lte=created_before),\n            )\n        )\n\n    if not conditions:\n        return None\n\n    return Filter(must=conditions)",
+    "source": "backend/app/retrieval/filters.py",
+    "page": null,
+    "score": 0.7255231,
+    "file_path": "backend/app/retrieval/filters.py",
+    "start_line": 1,
+    "end_line": 44
+   },
+   {
+    "text": "    config = retrieval_config or RetrievalConfig()\n\n    # step 1 + 2: rewrite the question and make query variants (only if we have an LLM)\n    rewritten_query = question\n    variants = [question]\n    if llm is not None:\n        rewritten_query = rewrite_question(llm, question, history)\n        if config.num_query_variants > 0:\n            variants = make_query_variants(llm, rewritten_query, config.num_query_variants)\n        else:\n            variants = [rewritten_query]   # no paraphrase call (the default)\n\n    # step 3: hybrid search for each variant, always restricted to this user's chunks\n    qdrant_filter = build_qdrant_filter(\n        doc_type=doc_type,\n        uploaded_by=str(user_id),\n        document_ids=document_ids,\n    )",
+    "source": "backend/app/retrieval/orchestrator.py",
+    "page": null,
+    "score": 0.65041167,
+    "file_path": "backend/app/retrieval/orchestrator.py",
+    "start_line": 86,
+    "end_line": 103
+   },
+   {
+    "text": "  // keep checking documents that are still being processed\n  const waiting = items.filter((item) => IN_PROGRESS.has(item.status) && item.documentId)\n  const waitingIds = waiting.map((item) => `${item.key}:${item.documentId}`).join(',')\n  useEffect(() => {\n    if (!waitingIds) return\n    const timer = setInterval(async () => {\n      for (const pair of waitingIds.split(',')) {\n        const [key, id] = pair.split(':')\n        try {\n          const doc = await getDocument(id)\n          if (!IN_PROGRESS.has(doc.status)) {\n            patch(key, { status: doc.status, failureReason: doc.failure_reason })\n              } else {\n            patch(key, { status: doc.status })\n          }\n        } catch (error) {\n          if (error.code === 'not_found') patch(key, { status: 'error', error: 'This document was deleted.' })\n          // other errors (a blip in the network): try again on the next tick\n        }\n      }\n    }, POLL_MS)\n    return () => clearInterval(timer)\n  }, [waitingIds, patch])\n\n  return { items, addFiles, discard, reset, showExisting }\n}",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.6372919,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 138,
+    "end_line": 163
+   },
+   {
+    "text": "# Matches \"[1]\", \"[12]\" and also \"[1, 2]\"\nCITATION_GROUP = re.compile(r\"\\[(\\d+(?:\\s*,\\s*\\d+)*)\\]\")\n\n\n@lru_cache(maxsize=1)\ndef get_context_builder() -> ContextBuilder:\n    \"\"\"Created on first use, so importing this module does no work (the tokenizer loads lazily).\"\"\"\n    return ContextBuilder()\n\n\ndef count_tokens(text: str) -> int:\n    \"\"\"Approximate token count (same tokenizer the context budget uses).\"\"\"\n    return len(get_context_builder().encoding.encode(text))\n\n\ndef trim_history(\n    history: list[tuple[str, str]],\n    max_tokens: int = HISTORY_MAX_TOKENS,\n) -> list[tuple[str, str]]:\n    \"\"\"\n    LAST-RESORT safety net: keeps the most recent messages that fit in max_tokens.\n    Normally older messages are summarized (see summary.py) long before this\n    drops anything; this only matters if summarizing keeps failing.\n    The result always starts with a user message (some providers, e.g. Gemini,\n    reject a conversation that starts with the assistant).\n    \"\"\"\n    kept = []\n    total = 0\n    for role, content in reversed(history):\n        tokens = count_tokens(content)\n        if total + tokens > max_tokens:\n            break\n        kept.append((role, content))\n        total += tokens\n    kept.reverse()\n\n    while kept and kept[0][0] != \"user\":\n        kept.pop(0)\n    return kept",
+    "source": "backend/app/generation/orchestrator.py",
+    "page": null,
+    "score": 0.633196,
+    "file_path": "backend/app/generation/orchestrator.py",
+    "start_line": 66,
+    "end_line": 104
+   },
+   {
+    "text": "from app.retrieval.merge import merge_and_truncate\nfrom app.retrieval.reranker import get_reranker\nfrom app.retrieval.filters import build_qdrant_filter\n\nlogger = logging.getLogger(__name__)\n\n\n@lru_cache(maxsize=1)\ndef get_search_store():\n    \"\"\"\n    Connects to Qdrant and loads the embedding models the first time it is\n    called, then reuses them. (Nothing heavy happens when this module is\n    imported.)\n    \"\"\"\n    return get_vector_store(EmbeddingConfig())\n\n\ndef rewrite_question(llm, question: str, history: str) -> str:\n    \"\"\"Turns a follow-up like \"what about 2023?\" into a standalone question.\"\"\"\n    if not history:\n        return question  # first message, nothing to resolve\n\n    try:\n        rewritten = build_query_rewriter(llm).invoke({\"question\": question, \"history\": history})\n    except Exception:\n        logger.warning(\"Query rewriting failed, using the original question\", exc_info=True)\n        return question\n\n    return rewritten.strip() or question",
+    "source": "backend/app/retrieval/orchestrator.py",
+    "page": null,
+    "score": 0.6238093,
+    "file_path": "backend/app/retrieval/orchestrator.py",
+    "start_line": 14,
+    "end_line": 42
+   }
+  ],
+  "answer": "The function that builds the filter to restrict a search to certain documents is `build_qdrant_filter` [1].",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/retrieval/filters.py"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/retrieval/filters.py",
+    "file_path": "backend/app/retrieval/filters.py",
+    "start_line": 1,
+    "end_line": 44
+   }
+  ],
+  "retrieval_ms": 336.1317910021171,
+  "generation_ms": 4207.559958915226,
+  "tokens": 1599
+ },
+ {
+  "id": "c23",
+  "type": "multi",
+  "config": "dense",
+  "question": "After how long is an empty chat treated as abandoned, and what is removed with it?",
+  "reference": "After 2 hours (ABANDONED_AFTER); the empty conversation is deleted together with the documents that were uploaded only into it.",
+  "contexts": [
+   {
+    "text": "def sweep_abandoned_conversations(db: Session, user: User, now: datetime | None = None) -> int:\n    \"\"\"Removes the user's empty conversations older than ABANDONED_AFTER. Never fails the caller; returns the count.\"\"\"\n    cutoff = (now or datetime.utcnow()) - ABANDONED_AFTER\n    stale = (\n        db.query(Conversation)\n        .filter(\n            Conversation.user_id == user.id,\n            Conversation.created_at < cutoff,\n            ~exists().where(Message.conversation_id == Conversation.id),\n        )\n        .all()\n    )\n    removed = 0\n    for conversation in stale:\n        try:\n            _remove_empty(db, user, conversation)\n            removed += 1\n        except Exception:\n            db.rollback()\n            logger.warning(\"Could not remove abandoned conversation %s; will retry later\", conversation.id, exc_info=True)\n    return removed",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": 0.7806945,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 226,
+    "end_line": 246
+   },
+   {
+    "text": "def discard_empty_conversation(db: Session, user: User, conversation_id: UUID) -> None:\n    \"\"\"\n    \"I left this chat without asking anything\": removes it and its own documents. Refused (409) once the chat has a\n    message, so a late call (for example from a closing tab just after a question) can never delete a real chat.\n    \"\"\"\n    conversation = _find(db, user.id, conversation_id)\n    if _has_messages(db, conversation.id):\n        raise HTTPException(status_code=409, detail=\"This conversation has messages and was kept\")\n    _remove_empty(db, user, conversation)",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": 0.76907504,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 215,
+    "end_line": 223
+   },
+   {
+    "text": "  // Opening a saved chat: its documents, shown like finished uploads (or still processing / failed).\n  const showExisting = useCallback((documents) => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems(\n      documents.map((d) => ({\n        key: `doc-${d.id}`,\n        name: d.filename,\n        size: d.file_size,\n        status: d.status,\n        progress: 1,\n        documentId: d.id,\n        failureReason: d.failure_reason,\n      })),\n    )\n  }, [])\n\n  // A new chat: an empty list. Uploads still being sent finish in the background and stay in the library.\n  const reset = useCallback(() => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems([])\n  }, [])",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.7008871,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 101,
+    "end_line": 121
+   },
+   {
+    "text": "def _has_messages(db: Session, conversation_id: int) -> bool:\n    return db.query(exists().where(Message.conversation_id == conversation_id)).scalar()\n\n\ndef _remove_empty(db: Session, user: User, conversation: Conversation) -> None:\n    \"\"\"\n    Deletes an EMPTY conversation and the documents that were uploaded only into it: created by an upload in this\n    chat (uploaded_here) and not attached to any other conversation. A document that was already in the library, or\n    that another chat uses, stays. Vectors go first (delete_user_document), so a Qdrant outage leaves things retryable.\n    \"\"\"\n    from app.services.document import delete_user_document  # local import: document.py imports this module\n\n    other_link = aliased(ConversationDocument)        # a separate alias: the outer query also joins this table\n    others = (\n        exists()\n        .where(other_link.document_id == Document.id, other_link.conversation_id != conversation.id)\n        .correlate(Document)\n    )\n    own_ids = [\n        document_id\n        for (document_id,) in db.query(Document.id)\n        .join(ConversationDocument, ConversationDocument.document_id == Document.id)\n        .filter(\n            ConversationDocument.conversation_id == conversation.id,\n            ConversationDocument.uploaded_here.is_(True),\n            Document.user_id == user.id,\n            ~others,\n        )\n        .all()\n    ]\n    for document_id in own_ids:\n        delete_user_document(db, user, document_id)\n    db.delete(conversation)\n    db.commit()",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": 0.6988727,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 179,
+    "end_line": 212
+   },
+   {
+    "text": "import logging\nfrom datetime import datetime, timedelta\nfrom uuid import UUID\n\nfrom fastapi import HTTPException\nfrom sqlalchemy import exists, func\nfrom sqlalchemy.dialects.postgresql import insert\nfrom sqlalchemy.orm import Session, aliased\n\nfrom app.db.models.conversation import Conversation\nfrom app.db.models.conversation_documents import ConversationDocument\nfrom app.db.models.documents import Document\nfrom app.db.models.messages import Message\nfrom app.db.models.user import User\nfrom app.schemas.conversation import ConversationDetailOut, ConversationOut, MessageOut\n\nlogger = logging.getLogger(__name__)\n\n# An empty chat (no message at all) older than this is treated as abandoned and removed with the documents that\n# were uploaded only into it. The frontend discards an empty chat at once when you leave it; this is the safety net\n# for a closed tab or a crashed browser.\nABANDONED_AFTER = timedelta(hours=2)",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": 0.6753487,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 1,
+    "end_line": 22
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "def sweep_abandoned_conversations(db: Session, user: User, now: datetime | None = None) -> int:\n    \"\"\"Removes the user's empty conversations older than ABANDONED_AFTER. Never fails the caller; returns the count.\"\"\"\n    cutoff = (now or datetime.utcnow()) - ABANDONED_AFTER\n    stale = (\n        db.query(Conversation)\n        .filter(\n            Conversation.user_id == user.id,\n            Conversation.created_at < cutoff,\n            ~exists().where(Message.conversation_id == Conversation.id),\n        )\n        .all()\n    )\n    removed = 0\n    for conversation in stale:\n        try:\n            _remove_empty(db, user, conversation)\n            removed += 1\n        except Exception:\n            db.rollback()\n            logger.warning(\"Could not remove abandoned conversation %s; will retry later\", conversation.id, exc_info=True)\n    return removed",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": 0.7806945,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 226,
+    "end_line": 246
+   },
+   {
+    "text": "def discard_empty_conversation(db: Session, user: User, conversation_id: UUID) -> None:\n    \"\"\"\n    \"I left this chat without asking anything\": removes it and its own documents. Refused (409) once the chat has a\n    message, so a late call (for example from a closing tab just after a question) can never delete a real chat.\n    \"\"\"\n    conversation = _find(db, user.id, conversation_id)\n    if _has_messages(db, conversation.id):\n        raise HTTPException(status_code=409, detail=\"This conversation has messages and was kept\")\n    _remove_empty(db, user, conversation)",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": 0.76907504,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 215,
+    "end_line": 223
+   },
+   {
+    "text": "  // Opening a saved chat: its documents, shown like finished uploads (or still processing / failed).\n  const showExisting = useCallback((documents) => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems(\n      documents.map((d) => ({\n        key: `doc-${d.id}`,\n        name: d.filename,\n        size: d.file_size,\n        status: d.status,\n        progress: 1,\n        documentId: d.id,\n        failureReason: d.failure_reason,\n      })),\n    )\n  }, [])\n\n  // A new chat: an empty list. Uploads still being sent finish in the background and stay in the library.\n  const reset = useCallback(() => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems([])\n  }, [])",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.7008871,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 101,
+    "end_line": 121
+   },
+   {
+    "text": "def _has_messages(db: Session, conversation_id: int) -> bool:\n    return db.query(exists().where(Message.conversation_id == conversation_id)).scalar()\n\n\ndef _remove_empty(db: Session, user: User, conversation: Conversation) -> None:\n    \"\"\"\n    Deletes an EMPTY conversation and the documents that were uploaded only into it: created by an upload in this\n    chat (uploaded_here) and not attached to any other conversation. A document that was already in the library, or\n    that another chat uses, stays. Vectors go first (delete_user_document), so a Qdrant outage leaves things retryable.\n    \"\"\"\n    from app.services.document import delete_user_document  # local import: document.py imports this module\n\n    other_link = aliased(ConversationDocument)        # a separate alias: the outer query also joins this table\n    others = (\n        exists()\n        .where(other_link.document_id == Document.id, other_link.conversation_id != conversation.id)\n        .correlate(Document)\n    )\n    own_ids = [\n        document_id\n        for (document_id,) in db.query(Document.id)\n        .join(ConversationDocument, ConversationDocument.document_id == Document.id)\n        .filter(\n            ConversationDocument.conversation_id == conversation.id,\n            ConversationDocument.uploaded_here.is_(True),\n            Document.user_id == user.id,\n            ~others,\n        )\n        .all()\n    ]\n    for document_id in own_ids:\n        delete_user_document(db, user, document_id)\n    db.delete(conversation)\n    db.commit()",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": 0.6988727,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 179,
+    "end_line": 212
+   },
+   {
+    "text": "import logging\nfrom datetime import datetime, timedelta\nfrom uuid import UUID\n\nfrom fastapi import HTTPException\nfrom sqlalchemy import exists, func\nfrom sqlalchemy.dialects.postgresql import insert\nfrom sqlalchemy.orm import Session, aliased\n\nfrom app.db.models.conversation import Conversation\nfrom app.db.models.conversation_documents import ConversationDocument\nfrom app.db.models.documents import Document\nfrom app.db.models.messages import Message\nfrom app.db.models.user import User\nfrom app.schemas.conversation import ConversationDetailOut, ConversationOut, MessageOut\n\nlogger = logging.getLogger(__name__)\n\n# An empty chat (no message at all) older than this is treated as abandoned and removed with the documents that\n# were uploaded only into it. The frontend discards an empty chat at once when you leave it; this is the safety net\n# for a closed tab or a crashed browser.\nABANDONED_AFTER = timedelta(hours=2)",
+    "source": "backend/app/services/conversations.py",
+    "page": null,
+    "score": 0.6753487,
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 1,
+    "end_line": 22
+   }
+  ],
+  "answer": "An empty chat is treated as abandoned after **2 hours** (ABANDONED_AFTER is set to `timedelta(hours=2)`)[5]. When an empty chat is removed, the **documents that were uploaded only into that chat** are also removed. These are documents that were created by an upload in the chat and are not attached to any other conversation[4].",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/services/conversations.py"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/services/conversations.py",
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 179,
+    "end_line": 212
+   },
+   {
+    "source": "backend/app/services/conversations.py",
+    "file_path": "backend/app/services/conversations.py",
+    "start_line": 1,
+    "end_line": 22
+   }
+  ],
+  "retrieval_ms": 119.39287499990314,
+  "generation_ms": 5776.323916972615,
+  "tokens": 1358
+ },
+ {
+  "id": "c24",
+  "type": "global",
+  "config": "dense",
+  "question": "Where in the project is the Retry-After header handled?",
+  "reference": "rate_limit.py sets it on the 429 response, cors.py exposes it, errors.js parses it and askStream.js reads it from the response.",
+  "contexts": [
+   {
+    "text": "@dataclass\nclass Decision:\n    \"\"\"The verdict for one check.\"\"\"\n\n    allowed: bool\n    retry_after: int = 0     # seconds to wait before trying again (only when denied)\n    limit: int = 0           # the limit that applied (for the X-RateLimit-Limit header)\n    message: str = \"\"        # what the client is told (only when denied)\n\n\n@lru_cache(maxsize=1)\ndef _client() -> redis.Redis:\n    \"\"\"One shared connection pool, created on first use (importing this module connects to nothing).\"\"\"\n    return redis.Redis.from_url(\n        settings.redis_url,\n        socket_connect_timeout=REDIS_TIMEOUT_SECONDS,\n        socket_timeout=REDIS_TIMEOUT_SECONDS,\n        decode_responses=True,\n    )",
+    "source": "backend/app/core/rate_limit.py",
+    "page": null,
+    "score": 0.6596364,
+    "file_path": "backend/app/core/rate_limit.py",
+    "start_line": 101,
+    "end_line": 119
+   },
+   {
+    "text": "def reject(decision: Decision) -> None:\n    \"\"\"Turns a denial into the HTTP 429 the client sees. Retry-After is the standard header for \"come back in N seconds\".\"\"\"\n    raise HTTPException(\n        status_code=status.HTTP_429_TOO_MANY_REQUESTS,\n        detail=decision.message,\n        headers={\n            \"Retry-After\": str(decision.retry_after),\n            \"X-RateLimit-Limit\": str(decision.limit),\n            \"X-RateLimit-Reset\": str(int(time.time()) + decision.retry_after),   # unix time when it is allowed again\n        },\n    )\n\n\n# --- FastAPI dependencies -------------------------------------------------------------------------\n# They depend on get_current_user, so they run AFTER login and can key on the user (an unauthenticated\n# request is a 401 first). FastAPI caches get_current_user per request, so the user is not looked up twice.\n\n\ndef limit_ask(current_user: User = Depends(get_current_user)) -> None:\n    \"\"\"/ask and /ask/stream share one budget: per-minute burst first, then the daily cap.\"\"\"\n    if not settings.rate_limit_enabled:\n        return\n\n    # Burst before daily: someone hammering past the burst limit never spends daily budget.\n    burst = take_token(f\"rl:ask:burst:{current_user.id}\", settings.ask_per_minute, 60, \"questions\")\n    if not burst.allowed:\n        reject(burst)\n\n    daily = count_today(f\"rl:ask:day:{current_user.id}\", settings.ask_per_day, \"questions\")\n    if not daily.allowed:\n        reject(daily)",
+    "source": "backend/app/core/rate_limit.py",
+    "page": null,
+    "score": 0.651715,
+    "file_path": "backend/app/core/rate_limit.py",
+    "start_line": 182,
+    "end_line": 212
+   },
+   {
+    "text": "_GENERIC_MIME_TYPES = {None, \"\", \"application/octet-stream\"}\n\n\n# CODEBASE-FEATURE: why a code upload is refused (the policy's skip reason -> a message a user can act on).\n_CODE_REFUSALS = {\n    \"secret_file\": \"This file name looks like it holds secrets (keys, credentials, .env), so it was not accepted.\",\n    \"ignored_file\": \"Minified, generated and lock files are not accepted. Upload the original source file.\",\n    \"ignored_dir\": \"Files from build or dependency folders are not accepted.\",\n    \"unsafe_path\": \"The file name is not valid.\",\n}",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": 0.62470776,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 47,
+    "end_line": 56
+   },
+   {
+    "text": "  // The chip's X.\n  const discard = useCallback(\n    async (key) => {\n      const item = itemsRef.current.find((i) => i.key === key)\n      if (!item) return\n      if (!item.documentId) {\n        // never reached the library (refused, failed to upload) or still on its way: cancel and forget it\n        cancelled.current.add(key)\n        controllers.current.get(key)?.abort()\n        remove(key)\n        return\n      }\n      patch(key, { status: 'deleting' })\n      try {\n        await deleteDocument(item.documentId)\n        remove(key)\n      } catch (error) {\n        if (error.code === 'not_found') remove(key)\n        else patch(key, { status: 'error', error: `Could not remove it: ${error.message}` })\n      }\n    },\n    [patch, remove],\n  )",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.62273747,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 77,
+    "end_line": 99
+   },
+   {
+    "text": "  // Opening a saved chat: its documents, shown like finished uploads (or still processing / failed).\n  const showExisting = useCallback((documents) => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems(\n      documents.map((d) => ({\n        key: `doc-${d.id}`,\n        name: d.filename,\n        size: d.file_size,\n        status: d.status,\n        progress: 1,\n        documentId: d.id,\n        failureReason: d.failure_reason,\n      })),\n    )\n  }, [])\n\n  // A new chat: an empty list. Uploads still being sent finish in the background and stay in the library.\n  const reset = useCallback(() => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems([])\n  }, [])",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.62187177,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 101,
+    "end_line": 121
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "@dataclass\nclass Decision:\n    \"\"\"The verdict for one check.\"\"\"\n\n    allowed: bool\n    retry_after: int = 0     # seconds to wait before trying again (only when denied)\n    limit: int = 0           # the limit that applied (for the X-RateLimit-Limit header)\n    message: str = \"\"        # what the client is told (only when denied)\n\n\n@lru_cache(maxsize=1)\ndef _client() -> redis.Redis:\n    \"\"\"One shared connection pool, created on first use (importing this module connects to nothing).\"\"\"\n    return redis.Redis.from_url(\n        settings.redis_url,\n        socket_connect_timeout=REDIS_TIMEOUT_SECONDS,\n        socket_timeout=REDIS_TIMEOUT_SECONDS,\n        decode_responses=True,\n    )",
+    "source": "backend/app/core/rate_limit.py",
+    "page": null,
+    "score": 0.6596364,
+    "file_path": "backend/app/core/rate_limit.py",
+    "start_line": 101,
+    "end_line": 119
+   },
+   {
+    "text": "def reject(decision: Decision) -> None:\n    \"\"\"Turns a denial into the HTTP 429 the client sees. Retry-After is the standard header for \"come back in N seconds\".\"\"\"\n    raise HTTPException(\n        status_code=status.HTTP_429_TOO_MANY_REQUESTS,\n        detail=decision.message,\n        headers={\n            \"Retry-After\": str(decision.retry_after),\n            \"X-RateLimit-Limit\": str(decision.limit),\n            \"X-RateLimit-Reset\": str(int(time.time()) + decision.retry_after),   # unix time when it is allowed again\n        },\n    )\n\n\n# --- FastAPI dependencies -------------------------------------------------------------------------\n# They depend on get_current_user, so they run AFTER login and can key on the user (an unauthenticated\n# request is a 401 first). FastAPI caches get_current_user per request, so the user is not looked up twice.\n\n\ndef limit_ask(current_user: User = Depends(get_current_user)) -> None:\n    \"\"\"/ask and /ask/stream share one budget: per-minute burst first, then the daily cap.\"\"\"\n    if not settings.rate_limit_enabled:\n        return\n\n    # Burst before daily: someone hammering past the burst limit never spends daily budget.\n    burst = take_token(f\"rl:ask:burst:{current_user.id}\", settings.ask_per_minute, 60, \"questions\")\n    if not burst.allowed:\n        reject(burst)\n\n    daily = count_today(f\"rl:ask:day:{current_user.id}\", settings.ask_per_day, \"questions\")\n    if not daily.allowed:\n        reject(daily)",
+    "source": "backend/app/core/rate_limit.py",
+    "page": null,
+    "score": 0.651715,
+    "file_path": "backend/app/core/rate_limit.py",
+    "start_line": 182,
+    "end_line": 212
+   },
+   {
+    "text": "_GENERIC_MIME_TYPES = {None, \"\", \"application/octet-stream\"}\n\n\n# CODEBASE-FEATURE: why a code upload is refused (the policy's skip reason -> a message a user can act on).\n_CODE_REFUSALS = {\n    \"secret_file\": \"This file name looks like it holds secrets (keys, credentials, .env), so it was not accepted.\",\n    \"ignored_file\": \"Minified, generated and lock files are not accepted. Upload the original source file.\",\n    \"ignored_dir\": \"Files from build or dependency folders are not accepted.\",\n    \"unsafe_path\": \"The file name is not valid.\",\n}",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": 0.62470776,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 47,
+    "end_line": 56
+   },
+   {
+    "text": "  // The chip's X.\n  const discard = useCallback(\n    async (key) => {\n      const item = itemsRef.current.find((i) => i.key === key)\n      if (!item) return\n      if (!item.documentId) {\n        // never reached the library (refused, failed to upload) or still on its way: cancel and forget it\n        cancelled.current.add(key)\n        controllers.current.get(key)?.abort()\n        remove(key)\n        return\n      }\n      patch(key, { status: 'deleting' })\n      try {\n        await deleteDocument(item.documentId)\n        remove(key)\n      } catch (error) {\n        if (error.code === 'not_found') remove(key)\n        else patch(key, { status: 'error', error: `Could not remove it: ${error.message}` })\n      }\n    },\n    [patch, remove],\n  )",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.62273747,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 77,
+    "end_line": 99
+   },
+   {
+    "text": "  // Opening a saved chat: its documents, shown like finished uploads (or still processing / failed).\n  const showExisting = useCallback((documents) => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems(\n      documents.map((d) => ({\n        key: `doc-${d.id}`,\n        name: d.filename,\n        size: d.file_size,\n        status: d.status,\n        progress: 1,\n        documentId: d.id,\n        failureReason: d.failure_reason,\n      })),\n    )\n  }, [])\n\n  // A new chat: an empty list. Uploads still being sent finish in the background and stay in the library.\n  const reset = useCallback(() => {\n    for (const item of itemsRef.current) cancelled.current.add(item.key)\n    setItems([])\n  }, [])",
+    "source": "frontend/src/features/documents/useUploads.js",
+    "page": null,
+    "score": 0.62187177,
+    "file_path": "frontend/src/features/documents/useUploads.js",
+    "start_line": 101,
+    "end_line": 121
+   }
+  ],
+  "answer": "The `Retry-After` header is handled in the `reject` function, which is defined in [1]. This function is responsible for raising an `HTTPException` with the `Retry-After` header set based on the `decision.retry_after` value.",
+  "abstained": false,
+  "cited_sources": [
+   "backend/app/core/rate_limit.py"
+  ],
+  "cited": [
+   {
+    "source": "backend/app/core/rate_limit.py",
+    "file_path": "backend/app/core/rate_limit.py",
+    "start_line": 101,
+    "end_line": 119
+   }
+  ],
+  "retrieval_ms": 337.34791597817093,
+  "generation_ms": 4578.49849993363,
+  "tokens": 1304
+ },
+ {
+  "id": "c25",
+  "type": "out_of_scope",
+  "config": "dense",
+  "question": "Which cloud provider hosts the production database?",
+  "reference": "",
+  "contexts": [
+   {
+    "text": "@lru_cache(maxsize=1)\ndef get_memory_store() -> PostgresStore:\n    \"\"\"\n    Connects on first use (not at import) and creates the store's tables if they\n    are missing. Reused afterwards.\n    \"\"\"\n    pool = ConnectionPool(\n        conninfo=settings.database_url,\n        max_size=5,\n        # what PostgresStore needs: autocommit, no prepared statements, dict rows\n        kwargs={\"autocommit\": True, \"prepare_threshold\": 0, \"row_factory\": dict_row},\n        open=False,\n    )\n    pool.open(wait=True, timeout=10)  # raises if the database is unreachable\n\n    store = PostgresStore(pool)\n    store.setup()  # idempotent\n    return store",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.5422981,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 69,
+    "end_line": 86
+   },
+   {
+    "text": "          # tree-sitter: one chunk per function/class\nTIER_TEXT = \"text\"          # structure-aware text splitting (Markdown, config, web)\nTIER_NOTEBOOK = \"notebook\"  # .ipynb: code + markdown cells, outputs dropped (S19)\nTIER_DATA = \"data\"          # .csv/.tsv: header + first rows only, never in full (S20)\n\n# Tier 1: extension -> language name (also used as chunk metadata).\nTIER1_CODE: dict[str, str] = {\n    \".py\": \"python\",\n    \".js\": \"javascript\",\n    \".jsx\": \"javascript\",\n    \".mjs\": \"javascript\",\n    \".cjs\": \"javascript\",\n    \".ts\": \"typescript\",\n    \".tsx\": \"typescript\",\n    \".java\": \"java\",\n    \".c\": \"c\",\n    \".h\": \"c\",\n    \".cpp\": \"cpp\",\n    \".hpp\": \"cpp\",\n    \".cc\": \"cpp\",\n    \".cxx\": \"cpp\",\n}",
+    "source": "backend/app/ingestion/codebase/policy.py",
+    "page": null,
+    "score": 0.52555466,
+    "file_path": "backend/app/ingestion/codebase/policy.py",
+    "start_line": 15,
+    "end_line": 36
+   },
+   {
+    "text": "# app/retrieval/orchestrator.py\n\nimport logging\nfrom functools import lru_cache\n\nfrom app.core.tracing import describe_chunks, traceable\nfrom app.ingestion.embedding.models import EmbeddingConfig\nfrom app.ingestion.embedding.orchestrator import EmbeddingOrchestrator\nfrom app.ingestion.embedding.vector_store import get_vector_store\nfrom app.retrieval.model import RetrievalConfig, RetrievalResult\nfrom app.retrieval.query_rewriter import build_query_rewriter\nfrom app.retrieval.multi_query import build_multi_query_chain, generate_query_variants\nfrom app.retrieval.hybrid_search import hybrid_search",
+    "source": "backend/app/retrieval/orchestrator.py",
+    "page": null,
+    "score": 0.5121449,
+    "file_path": "backend/app/retrieval/orchestrator.py",
+    "start_line": 1,
+    "end_line": 13
+   },
+   {
+    "text": "from dataclasses import dataclass\nfrom datetime import datetime\nfrom functools import lru_cache\n\nfrom langgraph.store.postgres import PostgresStore\nfrom psycopg.rows import dict_row\nfrom psycopg_pool import ConnectionPool\n\nfrom app.core.config import settings\n\nlogger = logging.getLogger(__name__)\n\nNAMESPACE_ROOT = \"user_memory\"\n\n# Small on purpose: every remembered fact is sent with every question.\nMAX_MEMORIES_PER_USER = 15\nMAX_MEMORY_CHARS = 200\n\n# Things we never keep: secrets / ID-like numbers, and text that tries to give the\n# assistant orders (memory is shown to the model, so it must not become a way to\n# smuggle instructions into every future prompt).\nSENSITIVE = re.compile(\n    r\"password|passcode|api[ _-]?key|secret|token|credit card|\\bssn\\b|social security|\\d{9,}\",\n    re.IGNORECASE,\n)",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.50571126,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 15,
+    "end_line": 39
+   },
+   {
+    "text": "    if existing:\n        return existing, False\n\n    # Validate size\n    if len(content) > MAX_FILE_SIZE:\n        raise HTTPException(\n            status_code=413,\n            detail=\"File size exceeds 20 MB limit\",\n        )\n\n    # Create database record\n    document = Document(\n        user_id=user.id,\n        filename=file.filename,\n        mime_type=mime_type,\n        file_size=len(content),\n        status=\"pending\",\n        document_hash=document_hash,\n        storage_key=document_hash,\n    )\n    storage_backend = PostgresStorage(db)\n\n    try:\n        db.add(document)\n        db.flush()                           # assigns document.id, still same transaction\n\n        blob = DocumentBlob(document_id=document.id, data=content)\n        db.add(blob)\n\n        db.commit()                           # ✅ document + blob committed together, atomically\n        db.refresh(document)\n    except IntegrityError:\n        # Concurrent upload of the same file by the same user won the race\n        # on uq_documents_user_id_document_hash: return that document.\n        db.rollback()\n        existing = _find_user_document_by_hash(db, user.id, document_hash)\n        if existing:\n            return existing, False\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n    except Exception:\n        db.rollback()\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n\n    # Queue ingestion only AFTER commit, so the worker can always see the row.\n    _dispatch_ingestion(db, document)\n    return document, True",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": 0.50541675,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 166,
+    "end_line": 211
+   }
+  ],
+  "contexts_used": [
+   {
+    "text": "@lru_cache(maxsize=1)\ndef get_memory_store() -> PostgresStore:\n    \"\"\"\n    Connects on first use (not at import) and creates the store's tables if they\n    are missing. Reused afterwards.\n    \"\"\"\n    pool = ConnectionPool(\n        conninfo=settings.database_url,\n        max_size=5,\n        # what PostgresStore needs: autocommit, no prepared statements, dict rows\n        kwargs={\"autocommit\": True, \"prepare_threshold\": 0, \"row_factory\": dict_row},\n        open=False,\n    )\n    pool.open(wait=True, timeout=10)  # raises if the database is unreachable\n\n    store = PostgresStore(pool)\n    store.setup()  # idempotent\n    return store",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.5422981,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 69,
+    "end_line": 86
+   },
+   {
+    "text": "          # tree-sitter: one chunk per function/class\nTIER_TEXT = \"text\"          # structure-aware text splitting (Markdown, config, web)\nTIER_NOTEBOOK = \"notebook\"  # .ipynb: code + markdown cells, outputs dropped (S19)\nTIER_DATA = \"data\"          # .csv/.tsv: header + first rows only, never in full (S20)\n\n# Tier 1: extension -> language name (also used as chunk metadata).\nTIER1_CODE: dict[str, str] = {\n    \".py\": \"python\",\n    \".js\": \"javascript\",\n    \".jsx\": \"javascript\",\n    \".mjs\": \"javascript\",\n    \".cjs\": \"javascript\",\n    \".ts\": \"typescript\",\n    \".tsx\": \"typescript\",\n    \".java\": \"java\",\n    \".c\": \"c\",\n    \".h\": \"c\",\n    \".cpp\": \"cpp\",\n    \".hpp\": \"cpp\",\n    \".cc\": \"cpp\",\n    \".cxx\": \"cpp\",\n}",
+    "source": "backend/app/ingestion/codebase/policy.py",
+    "page": null,
+    "score": 0.52555466,
+    "file_path": "backend/app/ingestion/codebase/policy.py",
+    "start_line": 15,
+    "end_line": 36
+   },
+   {
+    "text": "# app/retrieval/orchestrator.py\n\nimport logging\nfrom functools import lru_cache\n\nfrom app.core.tracing import describe_chunks, traceable\nfrom app.ingestion.embedding.models import EmbeddingConfig\nfrom app.ingestion.embedding.orchestrator import EmbeddingOrchestrator\nfrom app.ingestion.embedding.vector_store import get_vector_store\nfrom app.retrieval.model import RetrievalConfig, RetrievalResult\nfrom app.retrieval.query_rewriter import build_query_rewriter\nfrom app.retrieval.multi_query import build_multi_query_chain, generate_query_variants\nfrom app.retrieval.hybrid_search import hybrid_search",
+    "source": "backend/app/retrieval/orchestrator.py",
+    "page": null,
+    "score": 0.5121449,
+    "file_path": "backend/app/retrieval/orchestrator.py",
+    "start_line": 1,
+    "end_line": 13
+   },
+   {
+    "text": "from dataclasses import dataclass\nfrom datetime import datetime\nfrom functools import lru_cache\n\nfrom langgraph.store.postgres import PostgresStore\nfrom psycopg.rows import dict_row\nfrom psycopg_pool import ConnectionPool\n\nfrom app.core.config import settings\n\nlogger = logging.getLogger(__name__)\n\nNAMESPACE_ROOT = \"user_memory\"\n\n# Small on purpose: every remembered fact is sent with every question.\nMAX_MEMORIES_PER_USER = 15\nMAX_MEMORY_CHARS = 200\n\n# Things we never keep: secrets / ID-like numbers, and text that tries to give the\n# assistant orders (memory is shown to the model, so it must not become a way to\n# smuggle instructions into every future prompt).\nSENSITIVE = re.compile(\n    r\"password|passcode|api[ _-]?key|secret|token|credit card|\\bssn\\b|social security|\\d{9,}\",\n    re.IGNORECASE,\n)",
+    "source": "backend/app/memory/store.py",
+    "page": null,
+    "score": 0.50571126,
+    "file_path": "backend/app/memory/store.py",
+    "start_line": 15,
+    "end_line": 39
+   },
+   {
+    "text": "    if existing:\n        return existing, False\n\n    # Validate size\n    if len(content) > MAX_FILE_SIZE:\n        raise HTTPException(\n            status_code=413,\n            detail=\"File size exceeds 20 MB limit\",\n        )\n\n    # Create database record\n    document = Document(\n        user_id=user.id,\n        filename=file.filename,\n        mime_type=mime_type,\n        file_size=len(content),\n        status=\"pending\",\n        document_hash=document_hash,\n        storage_key=document_hash,\n    )\n    storage_backend = PostgresStorage(db)\n\n    try:\n        db.add(document)\n        db.flush()                           # assigns document.id, still same transaction\n\n        blob = DocumentBlob(document_id=document.id, data=content)\n        db.add(blob)\n\n        db.commit()                           # ✅ document + blob committed together, atomically\n        db.refresh(document)\n    except IntegrityError:\n        # Concurrent upload of the same file by the same user won the race\n        # on uq_documents_user_id_document_hash: return that document.\n        db.rollback()\n        existing = _find_user_document_by_hash(db, user.id, document_hash)\n        if existing:\n            return existing, False\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n    except Exception:\n        db.rollback()\n        raise HTTPException(status_code=500, detail=\"Failed to save document\")\n\n    # Queue ingestion only AFTER commit, so the worker can always see the row.\n    _dispatch_ingestion(db, document)\n    return document, True",
+    "source": "backend/app/services/document.py",
+    "page": null,
+    "score": 0.50541675,
+    "file_path": "backend/app/services/document.py",
+    "start_line": 166,
+    "end_line": 211
+   }
+  ],
+  "answer": "I don't have enough information to answer that.",
+  "abstained": true,
+  "cited_sources": [],
+  "cited": [],
+  "retrieval_ms": 295.75708298943937,
+  "generation_ms": 2995.7489588996395,
+  "tokens": 1310
+ }
+]

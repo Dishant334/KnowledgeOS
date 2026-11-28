@@ -105,3 +105,19 @@ Judge: local Qwen3 8B. Splitter = the Stage 2 splitter (85 chunks); AST = tree-s
 Reading it: AST chunking is the one clear win (dense Hit@5 0.71 to 0.86, answers correct up in all three configurations, about 600 fewer tokens per question). Under hybrid + rerank Hit@5 is one question lower (c13, a global question expected to fail). The `# File: path | symbols` header lifts answers correct but costs line-accurate citations (1.00 to 0.86) and hybrid MRR, and its gain comes from three flipped questions, so it stays off. Splitting identifiers (`take_token` into `take token` for keyword search) changed nothing measurable (Hit@5 identical everywhere; the 0.67 in one cell is a single out-of-scope question), so it stays off by default. 17 questions are few: **one question is about 6 points**, so gaps of one or two questions are noise, and the RAGAS judge is a small local model, so compare columns rather than trusting absolute values. Stage 8 (the code prompt, the context budget and the no-cloud-fallback rule) is built but **not measured**: its eval was skipped on purpose. The sealed test split (8 questions) has not been run.
 
 **Decision:** `CODE_CHUNKER=ast`, `CODE_CHUNK_HEADER=false`, `CODE_SPLIT_IDENTIFIERS=false`.
+
+## Reproducing the later runs
+
+```bash
+cd backend
+# Stage 10: the corpus ingested as ONE project zip, without and with the project-map chunk (exact metrics only)
+python -m eval_code.run --zip --project-map off --no-ragas --tag zip_nomap
+python -m eval_code.run --zip --project-map on  --no-ragas --tag zip_map
+python -m eval_code.compare --run zip_nomap=eval_code/results/zip_nomap --run zip_map=eval_code/results/zip_map \
+    --out eval_code/results/comparison_project_map.md
+# Stage 13: the SEALED test split, run once with the shipped defaults (about 20 minutes)
+python -m eval_code.run --split test --ragas-configs hybrid+rerank --tag test_final
+```
+
+In a `--zip` run every citation's source is `corpus.zip`, so the exact metric "Cites an expected file" reads 0.00 there;
+use the file-and-lines metrics. Docker (Postgres is not needed, Qdrant is) and Ollama with `qwen3:8b` must be running.
