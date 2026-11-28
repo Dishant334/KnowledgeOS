@@ -15,6 +15,7 @@ from typing import Any
 
 from langchain_core.documents import Document
 
+from app.ingestion.codebase.secrets import redact_secrets
 from app.ingestion.codebase.policy import (
     ARCHIVE_SUFFIXES,
     DATA_SAMPLE_MAX_BYTES,
@@ -243,10 +244,12 @@ def _to_document(content: bytes, path: str, tier: str, language: str | None, met
         name = path.lower().rsplit("/", 1)[-1]
         language = _NAME_LANGUAGES.get(name) or _TEXT_LANGUAGES.get(PurePosixPath(name).suffix, "text")
 
+    text, redacted = redact_secrets(text)             # Stage 12 (S6, S20): after sampling/notebook cleaning, before chunking
     return Document(
         page_content=text,
         metadata={
             **metadata,
+            "redacted_secrets": redacted,
             "filename": path,
             "source": path,
             "file_path": path,

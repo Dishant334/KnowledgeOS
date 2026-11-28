@@ -78,6 +78,12 @@ def ingest_file(
                 error="loader returned nothing",
             )
 
+        # CODEBASE-FEATURE (Stage 12, S6): the code loaders already replaced secrets; tell the user how many (a count only)
+        redacted = sum(d.metadata.pop("redacted_secrets", 0) for d in documents)
+        if redacted:
+            warnings.append(f"{redacted} possible secret{'s' if redacted != 1 else ''} replaced with [REDACTED]")
+            logger.info("redacted %d possible secrets before chunking", redacted)
+
         # step 2: run ocr only if it's a pdf
         if mime_type in OCR_ELIGIBLE_MIME_TYPES:
             documents, ocr_warnings = run_ocr_on_pages(documents, data)

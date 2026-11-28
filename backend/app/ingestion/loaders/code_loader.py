@@ -4,6 +4,7 @@ from typing import Any
 from langchain_core.documents import Document
 
 from app.ingestion.codebase.policy import language_for
+from app.ingestion.codebase.secrets import redact_secrets
 from app.ingestion.loaders.base import BaseLoader
 
 # The one internal MIME type stored for every Tier 1 source file. Browsers send unreliable types for
@@ -41,6 +42,8 @@ class CodeLoader(BaseLoader):
         if not text.strip():
             raise ValueError("Code file is empty")
 
+        text, redacted = redact_secrets(text)        # Stage 12 (S6): secrets never reach the chunker, the index or the LLM
+
         return [
             Document(
                 page_content=text,
@@ -51,6 +54,7 @@ class CodeLoader(BaseLoader):
                     "file_path": filename,  # a zip (Stage 9) will carry the path inside the project
                     "language": language,
                     "file_type": "code",
+                    "redacted_secrets": redacted,
                 },
             )
         ]

@@ -4,9 +4,11 @@ import logging
 import zipfile
 
 from fastapi import HTTPException, UploadFile
+from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.db.models.documents import Document
 from app.db.models.user import User
 from app.core.postgres_storage import PostgresStorage
@@ -181,6 +183,19 @@ async def _save_document(db: Session, user: User, file: UploadFile) -> tuple[Doc
             status_code=413,
             detail="File size exceeds 20 MB limit",
         )
+
+    # CODEBASE-FEATURE (Stage 12, S17): a per-user cap on stored code, so one account cannot fill the database
+    if mime_type in (CODE_MIME_TYPE, ZIP_MIME_TYPE):
+        used = (
+            db.query(func.coalesce(func.sum(Document.file_size), 0))
+            .filter(Document.user_id == user.id, Document.mime_type.in_([CODE_MIME_TYPE, ZIP_MIME_TYPE]))
+            .scalar()
+        )
+        if used + len(content) > settings.code_quota_mb * 1024 * 1024:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Your code storage limit ({settings.code_quota_mb} MB) is reached. Delete a project to upload more.",
+            )
 
     # Create database record
     document = Document(

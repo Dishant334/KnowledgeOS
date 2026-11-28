@@ -310,7 +310,34 @@ Every stage ends with **STOP**. Each lists: *Learn · Files · Do · Security ·
 **Done when:** a real folder is zipped, uploaded, ingested and answered about; a 500 MB `node_modules`-heavy folder produces a small zip.
 **STOP.**
 
-### Stage 12: Security hardening pass ⏳
+### Stage 12: Security hardening pass ✅ (minimal pass, done 2026-11-29)
+**What was added:** (1) `ingestion/codebase/secrets.py`: `redact_secrets` replaces PEM private keys, AWS/GitHub/OpenAI-style/Google/Slack keys and `password|secret|api_key = "value"` values with `[REDACTED]` BEFORE chunking, in the single-file loader and in every tier of the zip loader (code, text, notebook, CSV sample); line numbers never move (a key block keeps its line count); the pipeline warns "N possible secrets replaced with [REDACTED]" (a count only) (S6, S18, S20). (2) a per-user cap on stored code files and project zips, `CODE_QUOTA_MB` (default 200), 413 with a clear message; documents do not count (S17). (3) tests for S5, S7, S8, S16, S17, S18 in `tests/test_code_security.py` (22 tests). Mutation-checked: removing the zip redaction fails 2 tests, disabling the quota check fails 1 test.
+**Register, row by row** (evidence = where the test lives):
+
+| ID | Evidence |
+|---|---|
+| S1 zip bomb | `test_zip_ingestion.py`: declared-size/ratio caps, `test_a_compression_bomb_is_skipped`, total-size cap |
+| S2 path traversal | `test_unsafe_names_are_skipped_not_read` |
+| S3 symlinks | `test_a_symlink_member_is_skipped` |
+| S4 nested zips | `test_a_nested_archive_is_skipped_and_never_opened` |
+| S5 injection in comments | `test_code_security.py::test_instructions_in_comments_and_docstrings_stay_inside_the_context_block` (+ docs-wide `test_prompt_injection.py`); model-output gap documented, model obedience is NOT testable with a fake LLM |
+| S6 secrets | names: `test_codebase_policy.py::test_secret_looking_files_are_skipped`; content: the redaction tests in `test_code_security.py`, incl. every zip tier and the pipeline warning. Limit: known key shapes only, a custom secret format is not caught |
+| S7 cloud fallback | `test_a_code_chat_uses_the_primary_model_only_unless_the_cloud_fallback_is_allowed`. The UI notice and README wording are Stage 13 |
+| S8 cross-user | `test_code_chunks_of_one_user_are_invisible_to_another` (real Qdrant + embeddings) |
+| S9 worker DoS | per-file fallback and time limits: `test_zip_ingestion.py` (one bad file does not fail the zip, soft-limit handling) |
+| S10 / S11 / S21 minified, binary, big JSON | `test_zip_ingestion.py::test_binary_and_non_utf8_and_empty_and_minified_files_are_skipped`, `test_codebase_policy.py` |
+| S12 mode bypass | `test_codebase_mode.py`, `test_zip_ingestion.py` HTTP tests |
+| S13 client zip untrusted | the server runs the full policy on every zip (all zip tests); `policy_cases.json` keeps the browser copy in sync |
+| S14 SSRF | not applicable: no URL import was built |
+| S15 HTML rendering | frontend `AnswerText` test (HTML and markdown images stay text) |
+| S16 logging | `test_file_content_and_secrets_are_never_logged` |
+| S17 quota | `test_code_uploads_stop_at_the_per_user_cap_but_documents_do_not_count` (plus the existing upload rate limit) |
+| S18 ReDoS | `test_adversarial_lines_are_scanned_in_linear_time` (6 adversarial lines, under 2 s) |
+| S19 notebook outputs | `test_notebook_keeps_cells_and_drops_outputs`, `test_a_broken_notebook_is_skipped` |
+| S20 CSV | `test_a_csv_keeps_only_the_header_and_the_first_rows`, `test_a_csv_sample_is_capped_in_bytes` + redaction of the sample |
+
+**Not done on purpose (honest list):** secret redaction cannot find unknown formats and may blank a harmless test value named `password`; the redaction count is shown in logs and ingestion warnings but not yet as a UI badge; the three docs-wide `xfail` gaps from `test_prompt_injection.py` were not changed by this stage.
+(original plan for this stage, kept for reference)
 **Learn:** how to review your own feature like an attacker.
 **Do:**
 1. Secret scanning and **redaction** before chunking (S6, S18) with an upload warning; file-name skips already exist.
@@ -339,32 +366,35 @@ Every stage ends with **STOP**. Each lists: *Learn · Files · Do · Security ·
 
 ## 6. Logs (fill in as you go)
 
-**Baseline log (Stage 0/5):** backend tests: 889 passed (after Stage 4), 1046 after Stage 9 (993 after Stage 8, 974 after Stage 6; one docs-eval test, test_corpus_is_deterministic, failed once in a full run and passed 7 times alone: flaky, not touched) · frontend tests: 191 · prose eval: see `eval/results/latest.md` (untouched) · code eval baseline (dev split, 17 questions, Stage 2 splitter, 85 chunks): dense Hit@5 0.71 / MRR 0.60, hybrid 0.86 / 0.88, hybrid+rerank 0.86 / 0.77; answers correct 0.71 / 0.79 / 0.79.
+**Baseline log (Stage 0/5):** backend tests: 889 passed (after Stage 4), 1077 after Stage 12 (1046 after Stage 9, 993 after Stage 8, 974 after Stage 6; one docs-eval test, test_corpus_is_deterministic, failed once in a full run and passed 7 times alone: flaky, not touched) · frontend tests: 191 · prose eval: see `eval/results/latest.md` (untouched) · code eval baseline (dev split, 17 questions, Stage 2 splitter, 85 chunks): dense Hit@5 0.71 / MRR 0.60, hybrid 0.86 / 0.88, hybrid+rerank 0.86 / 0.77; answers correct 0.71 / 0.79 / 0.79.
+
+**Overall status (2026-11-29): stages 1-12 done; only Stage 13 (docs polish, sealed test split run ONCE, demo) is left.** Full runs today: backend 1077 passed, 2 skipped, 3 xfailed (the known prompt-injection gaps), 0 failed; frontend 286 passed, lint clean, build ok. Shipped defaults: AST chunker on, chunk header off, identifier splitting off, project map off, code prompt and budget (3000 tokens, top 5) on but NEVER measured (Stage 8 eval skipped by the owner), no cloud fallback for code. Net effect measured against the Stage 2 splitter on the 17 dev questions: dense Hit@5 0.71 to 0.86, hybrid 0.86 to 0.93, answers correct up in every configuration (0.79 to 0.86 with hybrid+rerank), about 600 fewer tokens per question; hybrid+rerank Hit@5 is one question lower (0.86 to 0.79), and global questions remain weak (the project map did not fix them measurably). The corpus is 24 files and 17 questions, so one question moves a metric about 6 points: treat differences under 0.1 as noise. The sealed test split (8 questions) has not been run.
+**End-to-end check, honestly:** every link is covered by tests (upload, zip/folder, policy, redaction, ingestion, hybrid retrieval, code prompt, citations with file and lines, mode rules, quota) and the retrieval-to-answer path ran in the evals with the real local model; the browser steps (folder picker, drag in a real Chrome, a real Clerk login) have NOT been driven by hand, and the Stage 8 prompt is unmeasured.
 
 **Code eval results (one table; dev split, 17 questions).** Per-run reports and flipped questions: `backend/eval_code/results/` (`comparison.md`, `comparison_identifiers.md`). Columns are cumulative: each one changes only the thing named.
 
-| Metric (dev split, 17 questions) | Splitter (baseline) | AST | AST + header | AST + identifiers |
-|---|---|---|---|---|
-| Hit@5, dense | 0.71 | 0.86 | 0.79 | 0.86 |
-| Hit@5, hybrid | 0.86 | 0.93 | 0.86 | 0.93 |
-| Hit@5, hybrid+rerank | 0.86 | 0.79 | 0.79 | 0.79 |
-| MRR, dense | 0.60 | 0.77 | 0.65 | 0.77 |
-| MRR, hybrid | 0.88 | 0.82 | 0.73 | 0.79 |
-| MRR, hybrid+rerank | 0.77 | 0.80 | 0.83 | 0.80 |
-| Answers correct, dense | 0.71 | 0.79 | 0.86 | 0.79 |
-| Answers correct, hybrid | 0.79 | 0.86 | 0.93 | 0.86 |
-| Answers correct, hybrid+rerank | 0.79 | 0.86 | 1.00 | 0.86 |
-| False refusals, hybrid+rerank | 0.00 | 0.00 | 0.00 | 0.00 |
-| Refuses out-of-scope, hybrid | 0.67 | 1.00 | 1.00 | 0.67 |
-| Refuses out-of-scope, hybrid+rerank | 1.00 | 1.00 | 1.00 | 1.00 |
-| Cites right file AND lines, hybrid+rerank | 1.00 | 1.00 | 0.86 | 1.00 |
-| Citation line precision, hybrid+rerank | 0.96 | 0.90 | 0.82 | 0.90 |
-| RAGAS faithfulness, hybrid+rerank | 0.89 | 0.94 | 0.93 | 0.94 |
-| RAGAS answer relevancy, hybrid+rerank | 0.90 | 0.91 | 0.89 | 0.91 |
-| RAGAS context precision, hybrid+rerank | 0.82 | 0.89 | 0.94 | 0.89 |
-| RAGAS context recall, hybrid+rerank | 0.93 | 1.00 | 1.00 | 1.00 |
-| Tokens per question, hybrid+rerank | 2191 | 1589 | 1609 | 1613 |
-| Generation p50 (s), hybrid+rerank | 9.8 | 6.2 | 6.3 | 6.0 |
+| Metric (dev split, 17 questions) | Splitter (baseline) | AST | AST + header | AST + identifiers | AST, ingested as a project zip | AST zip + project map |
+|---|---|---|---|---|---|---|
+| Hit@5, dense | 0.71 | 0.86 | 0.79 | 0.86 | 0.86 | 0.86 |
+| Hit@5, hybrid | 0.86 | 0.93 | 0.86 | 0.93 | 0.93 | 0.86 |
+| Hit@5, hybrid+rerank | 0.86 | 0.79 | 0.79 | 0.79 | 0.79 | 0.79 |
+| MRR, dense | 0.60 | 0.77 | 0.65 | 0.77 | 0.77 | 0.73 |
+| MRR, hybrid | 0.88 | 0.82 | 0.73 | 0.79 | 0.77 | 0.77 |
+| MRR, hybrid+rerank | 0.77 | 0.80 | 0.83 | 0.80 | 0.80 | 0.80 |
+| Answers correct, dense | 0.71 | 0.79 | 0.86 | 0.79 | 0.86 | 0.86 |
+| Answers correct, hybrid | 0.79 | 0.86 | 0.93 | 0.86 | 0.86 | 0.93 |
+| Answers correct, hybrid+rerank | 0.79 | 0.86 | 1.00 | 0.86 | 0.86 | 0.93 |
+| False refusals, hybrid+rerank | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |
+| Refuses out-of-scope, hybrid | 0.67 | 1.00 | 1.00 | 0.67 | 1.00 | 1.00 |
+| Refuses out-of-scope, hybrid+rerank | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 | 1.00 |
+| Cites right file AND lines, hybrid+rerank | 1.00 | 1.00 | 0.86 | 1.00 | 0.93 | 0.86 |
+| Citation line precision, hybrid+rerank | 0.96 | 0.90 | 0.82 | 0.90 | 0.77 | 0.74 |
+| RAGAS faithfulness, hybrid+rerank | 0.89 | 0.94 | 0.93 | 0.94 | not run | not run |
+| RAGAS answer relevancy, hybrid+rerank | 0.90 | 0.91 | 0.89 | 0.91 | not run | not run |
+| RAGAS context precision, hybrid+rerank | 0.82 | 0.89 | 0.94 | 0.89 | not run | not run |
+| RAGAS context recall, hybrid+rerank | 0.93 | 1.00 | 1.00 | 1.00 | not run | not run |
+| Tokens per question, hybrid+rerank | 2191 | 1589 | 1609 | 1613 | 1768 | 1839 |
+| Generation p50 (s), hybrid+rerank | 9.8 | 6.2 | 6.3 | 6.0 | 7.0 | 6.2 |
 
 Reading it: AST chunking is the one clear win (dense Hit@5 0.71 to 0.86, answers correct up in all three configurations, about 600 fewer tokens per question). Under hybrid + rerank Hit@5 is one question lower (c13, a global question expected to fail). The `# File: path | symbols` header lifts answers correct but costs line-accurate citations (1.00 to 0.86) and hybrid MRR, and its gain comes from three flipped questions, so it stays off. Splitting identifiers (`take_token` into `take token` for keyword search) changed nothing measurable (Hit@5 identical everywhere; the 0.67 in one cell is a single out-of-scope question), so it stays off by default. 17 questions are few: **one question is about 6 points**, so gaps of one or two questions are noise, and the RAGAS judge is a small local model, so compare columns rather than trusting absolute values. Stage 8 (the code prompt, the context budget and the no-cloud-fallback rule) is built but **not measured**: its eval was skipped on purpose. The sealed test split (8 questions) has not been run.
 

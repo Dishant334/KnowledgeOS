@@ -36,6 +36,8 @@ class Settings(BaseSettings):
      code_split_identifiers: bool = False   # eval (Stage 7): no measurable gain on the dev split, so off; the code stays
      # Project map (Stage 10): a project zip also gets one chunk listing every file and what it defines (no LLM call).
      code_project_map: bool = False
+     # Per-user storage cap for code uploads (Stage 12, S17): the total size of their code files and project zips.
+     code_quota_mb: int = Field(200, ge=1)
     # Code prompt budget (Stage 8). Documents keep 3,000 tokens and 5 chunks. Capped at 4,500 so that context + history +
      # summary + memory + answer still fit Ollama's 8,192-token window.
      code_context_tokens: int = Field(3000, ge=500, le=4500)
