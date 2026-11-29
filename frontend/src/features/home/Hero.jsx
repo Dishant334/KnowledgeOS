@@ -1515,15 +1515,15 @@ export default function Hero() {
         <div className="pointer-events-auto max-w-[54rem] max-lg:mx-auto max-lg:text-center">
           <p className="hero-in inline-flex items-center gap-2 rounded-full border border-stone-200 bg-surface/80 px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.1em] sm:text-xs sm:tracking-[0.14em] text-accent-ink backdrop-blur">
             <span className="size-1.5 rounded-full bg-highlight" aria-hidden="true" />
-            Local-first RAG · answers with sources
+            Local-first RAG · documents and code
           </p>
           <h1 className="hero-in mt-6 font-display text-5xl font-semibold leading-[1.04] tracking-tight text-ink sm:text-6xl xl:text-[3.8rem]" style={{ animationDelay: '80ms' }}>
-            Ask your documents.
+            Ask your docs and code.
             <span className="block text-accent-ink">Get answers you can check.</span>
           </h1>
           <p className="hero-in mt-6 max-w-xl text-lg leading-relaxed text-stone-600 max-lg:mx-auto" style={{ animationDelay: '160ms' }}>
-            Upload PDFs, Word, slides or spreadsheets. KnowledgeOS answers in plain language and points every claim to the exact
-            passage it came from.
+            Upload documents or source code. KnowledgeOS answers in plain language and points every claim to the exact passage or
+            lines it came from.
           </p>
           <div className="hero-in mt-9 flex flex-wrap items-center gap-3 max-lg:justify-center" style={{ animationDelay: '240ms' }}>
             <Link
