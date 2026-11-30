@@ -128,7 +128,7 @@ The same four stages run, with these differences (details and every measurement 
 - **Chunking.** `tree-sitter` cuts Python, JavaScript, TypeScript, Java, C and C++ along the syntax tree, one chunk per function or class (other files fall back to a token splitter). The cleaning step is skipped for code so indentation survives. Every chunk keeps its file path and line numbers.
 - **Prompt and model.** A code-specific prompt (copy names exactly, show code with its indentation, say when only part of something is visible) and a 3,000-token budget. A code chat uses the **local model only**: the cloud fallback is off for code unless `CODE_ALLOW_CLOUD_FALLBACK=true`.
 - **Citations** carry `file_path`, `start_line`, `end_line` and the language.
-- **Upload from the browser.** A folder is read with `<input webkitdirectory>`, filtered **by path** with a JavaScript copy of the server's file policy (a 500 MB `node_modules` is never opened), zipped with `fflate`, and sent through the normal upload. The server re-checks everything. A shared fixture, `backend/tests/policy_cases.json`, is checked by both a pytest and a Vitest so the two copies of the rules cannot drift.
+- **Upload from the browser.** A folder is read with `<input webkitdirectory>`, filtered **by path** with a JavaScript copy of the server's file policy (a 500 MB `node_modules` is never opened), zipped with `fflate`, and sent through the normal upload. The server re-checks everything. The folder button is for small projects: it packs at most **300 files and 15 MB** of source, and refuses a folder that lists more than 5,000 files (a parent folder or a whole repository); anything bigger is better compressed to a `.zip` by hand. A shared fixture, `backend/tests/policy_cases.json`, is checked by both a pytest and a Vitest so the two copies of the rules cannot drift.
 
 
 ## Engineering decisions
@@ -248,7 +248,7 @@ What this project does not do, or has not proven:
 - **The code prompt and context budget were never measured.** They were built and tested, but their evaluation was skipped; the numbers above compare chunking choices, not prompts.
 - **Secret redaction is a safety net.** It recognises well-known key shapes (private keys, AWS, GitHub, OpenAI, Google and Slack keys, `password = "..."` values). A custom secret format is not caught, and a harmless value named `password` may be blanked.
 - **Syntax-aware chunking covers six languages** (Python, JavaScript, TypeScript, Java, C, C++). Other text and code files fall back to a plain splitter.
-- **Speed depends on your machine.** On a laptop, an answer starts within a few seconds once the models are loaded, but the first question after a start takes about 30 seconds. Folder packing runs on the browser's main thread, and dragging a folder into the chat is not built (use the folder button).
+- **Speed depends on your machine.** On a laptop, an answer starts within a few seconds once the models are loaded, but the first question after a start takes about 30 seconds. Folder packing runs on the browser's main thread (hence the 300-file and 15 MB limits), and dragging a folder into the chat is not built (use the folder button).
 - **Not deployed.** It runs on your own machine. The full stack needs several GB of memory for its search models, plus a local LLM, which is more than most free cloud tiers allow, and the free Gemini tier is too small to be the main model.
 - **Security gaps that are known and tested as such** are listed under [Security](#security).
 

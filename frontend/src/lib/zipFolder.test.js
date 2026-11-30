@@ -1,8 +1,7 @@
 // Stage 11: packing a chosen folder into one zip in the browser.
 import { unzipSync } from 'fflate'
 import { describe, expect, it, vi } from 'vitest'
-import { MAX_FILES } from './codePolicy'
-import { describeSkipped, packFolder, planFolder } from './zipFolder'
+import { FOLDER_MAX_BYTES, FOLDER_MAX_ENTRIES, FOLDER_MAX_FILES, describeSkipped, packFolder, planFolder } from './zipFolder'
 
 // A File as the folder picker gives it: it knows its path inside the chosen folder.
 function entry(path, content = 'x = 1\n') {
@@ -27,17 +26,18 @@ describe('planFolder', () => {
   it('skips a file over its tier size cap and respects the file-count cap', () => {
     const big = entry('big.py', new Uint8Array(1_000_001))
     expect(planFolder([big]).skipped).toEqual({ too_large: 1 })
-    const many = Array.from({ length: MAX_FILES + 20 }, (_, i) => entry(`f${String(i).padStart(4, '0')}.py`))
+    const many = Array.from({ length: FOLDER_MAX_FILES + 20 }, (_, i) => entry(`f${String(i).padStart(4, '0')}.py`))
     const { keep, skipped } = planFolder(many)
-    expect(keep).toHaveLength(MAX_FILES)
+    expect(keep).toHaveLength(FOLDER_MAX_FILES)
     expect(skipped).toEqual({ too_many_files: 20 })
   })
 
   it('stops at the total size cap', () => {
-    const files = Array.from({ length: 60 }, (_, i) => entry(`d${String(i).padStart(2, '0')}.ipynb`, new Uint8Array(1_000_000)))
+    const files = Array.from({ length: 30 }, (_, i) => entry(`d${String(i).padStart(2, '0')}.ipynb`, new Uint8Array(1_000_000)))
     const { keep, skipped } = planFolder(files)
-    expect(keep.length).toBeLessThan(60)
-    expect(keep.length + skipped.zip_size_limit).toBe(60)
+    expect(keep.length).toBe(Math.floor(FOLDER_MAX_BYTES / 1_000_000)) // 15 files of 1 MB fit in 15 MiB
+    expect(keep.length + skipped.zip_size_limit).toBe(30)
+    expect(describeSkipped(skipped)).toContain('past the 15 MB limit')
   })
 
   it('never opens a file it skips (a huge node_modules costs nothing)', () => {
@@ -45,6 +45,22 @@ describe('planFolder', () => {
     const spy = vi.spyOn(skippedFile, 'arrayBuffer')
     planFolder([skippedFile, entry('proj/a.py')])
     expect(spy).not.toHaveBeenCalled()
+  })
+})
+
+describe('packFolder limits', () => {
+  it('refuses a folder with more files than a project can have, before reading anything', async () => {
+    const huge = Array.from({ length: FOLDER_MAX_ENTRIES + 1 }, (_, i) => entry(`repo/node_modules/p${i}/index.js`))
+    const spy = vi.spyOn(huge[0], 'arrayBuffer')
+    await expect(packFolder(huge)).rejects.toThrow(/too many for one project.*limit 5,000.*compress it to a \.zip/)
+    expect(spy).not.toHaveBeenCalled()
+  })
+
+  it('a folder at the entry limit is still packed (node_modules entries are skipped by path)', async () => {
+    const files = [entry('proj/a.py'), ...Array.from({ length: FOLDER_MAX_ENTRIES - 1 }, (_, i) => entry(`proj/node_modules/p${i}/i.js`))]
+    const { packedFiles, skipped } = await packFolder(files)
+    expect(packedFiles).toBe(1)
+    expect(skipped.ignored_dir).toBe(FOLDER_MAX_ENTRIES - 1)
   })
 })
 
@@ -72,8 +88,7 @@ describe('packFolder', () => {
     await expect(packFolder([entry('p/logo.png', 'x'), entry('p/node_modules/a.js')])).rejects.toThrow(/Nothing in this folder can be read/)
   })
 
-  it('refuses a pack that would be over the 20 MB upload limit', async () => {
-    // incompressible bytes: the zip stays about as big as the files
+  it('the largest folder allowed still packs to a zip under the upload limit, even with bytes that do not compress', async () => {
     const noise = (seed) => {
       let x = seed * 2654435761 + 1 // xorshift32: bytes that do not compress
       return Uint8Array.from({ length: 900_000 }, () => {
@@ -83,8 +98,10 @@ describe('packFolder', () => {
         return x & 255
       })
     }
-    const files = Array.from({ length: 26 }, (_, i) => entry(`big/f${i}.py`, noise(i)))
-    await expect(packFolder(files)).rejects.toThrow(/over the 20 MB upload limit/)
+    const files = Array.from({ length: 26 }, (_, i) => entry(`big/f${i}.py`, noise(i))) // 23 MB of source: only 15 MiB is packed
+    const { file, skipped } = await packFolder(files)
+    expect(file.size).toBeLessThan(20 * 1024 * 1024)
+    expect(skipped.zip_size_limit).toBeGreaterThan(0)
   })
 
   it('uses a plain name for files picked without a folder path', async () => {

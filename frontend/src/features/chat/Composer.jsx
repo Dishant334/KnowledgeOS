@@ -131,7 +131,7 @@ export default function Composer({ value, onChange, onSubmit, uploads, busy = fa
       </div>
       <p className="mt-2 text-center text-xs text-stone-600">
         {mode === 'code'
-          ? 'Answers come only from your uploaded code. Add files, a .zip (macOS: right-click, Compress. Windows: Send to, Compressed folder) or choose a folder.'
+          ? 'Answers come only from your uploaded code. Add files, a .zip (macOS: right-click, Compress. Windows: Send to, Compressed folder), or a small project folder (up to 300 files and 15 MB; node_modules and images are skipped).'
           : 'Answers come only from your uploaded documents.'}
       </p>
     </div>
