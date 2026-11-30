@@ -1,8 +1,8 @@
 # KnowledgeOS
 
-**Chat with your own documents and get answers you can check.** Every answer points to the exact passage it came from.
+**Chat with your own documents or your own code, and get answers you can check.** Every answer points to the exact passage, or the exact file and lines, it came from.
 
-Upload PDFs, Word, PowerPoint, Excel, CSV, Markdown or HTML files into a chat and ask questions in plain language. KnowledgeOS finds the right passages with hybrid search, reranks them, and streams back an answer with numbered citations. Click one and you see the source text. It runs entirely on free, local models, so it costs ₹0.
+Start a chat in one of two modes. In a **Documents** chat you upload PDFs, Word, PowerPoint, Excel, CSV, Markdown or HTML files; in a **Codebase** chat you upload source files, a project `.zip`, or a whole folder. KnowledgeOS finds the right passages with hybrid search, reranks them, and streams back an answer with numbered citations. Everything, including the AI model, runs on your own machine by default.
 
 ![Python](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
@@ -33,14 +33,17 @@ Upload PDFs, Word, PowerPoint, Excel, CSV, Markdown or HTML files into a chat an
 - [Screenshots](#screenshots)
 - [Results](#results)
 - [Security](#security)
+- [Limitations](#limitations)
 - [Tech stack](#tech-stack)
 - [Running it locally](#running-it-locally)
 - [Project structure](#project-structure)
 
 ## What it does
 
-- **Answers with sources.** Each claim carries a `[n]` chip. It opens the passage, the file name and the page, slide or spreadsheet rows. If the documents don't contain the answer, it says so instead of guessing.
-- **Documents belong to a chat.** Files you add to a conversation are the only ones its questions search, so two projects never mix.
+- **Answers with sources.** Each claim carries a `[n]` chip. It opens the passage, the file name and the page, slide or spreadsheet rows, or for code the file path and line numbers. If the files don't contain the answer, it says so instead of guessing.
+- **Two modes, fixed per chat.** A chat is either *Documents* or *Codebase* and keeps that for life; the server refuses a PDF in a code chat and source code in a documents chat.
+- **Files belong to a chat.** Files you add to a conversation are the only ones its questions search, so two projects never mix.
+- **Chat with a codebase.** Upload a file, a project `.zip`, or pick a folder: the browser filters it by path (no `node_modules`, images or secret files) and zips it. The server reads it safely in memory, blanks out secrets, cuts the code along its syntax tree and cites `path · lines a-b`.
 - **Streaming.** The answer appears word by word, and you can stop it at any time.
 - **Remembers you.** Short facts about you, like your role, projects and preferences, carry across all your chats. Long chats are summarised so nothing is lost. You can see, add and delete every fact.
 - **Everyday polish.** Chats are grouped by day and can be renamed or deleted. Uploads show live status. Greetings get instant answers. It has dark mode and a phone layout.
@@ -49,6 +52,8 @@ Upload PDFs, Word, PowerPoint, Excel, CSV, Markdown or HTML files into a chat an
 ## Architecture
 
 ![KnowledgeOS architecture](docs/architecture.png)
+
+The diagram shows both modes: the answering path is shared, and there are two ingestion paths (documents, and code).
 
 **Memory** has two layers:
 
@@ -115,6 +120,17 @@ Upload PDFs, Word, PowerPoint, Excel, CSV, Markdown or HTML files into a chat an
 4. **Map citations** (`augmentation/citation_mapper.py`): the `[n]` numbers in the answer are matched back to the real chunks. Only the sources the answer actually cites are returned, each with its file, page, slide or rows and a 600-character passage. The model can't cite a source it wasn't given.
 5. **Save and remember**: the question, the answer and its citations are saved in Postgres, and a final `done` event is sent. Afterwards, out of the user's way, long chats get their rolling summary updated and durable facts about you are merged into long-term memory.
 
+### Chat with a codebase: what changes
+
+The same four stages run, with these differences (details and every measurement are in [`Plan-Codebase.md`](Plan-Codebase.md)):
+
+- **Ingestion.** A project zip is read **in memory and never extracted to disk**. Each entry is checked in order: unsafe names, symlinks, encrypted or nested archives, the file policy (an allow-list of code, text, notebook and CSV types), size and compression-ratio caps, then a real size-limited read. One bad file is skipped and counted; only "nothing usable" or a corrupt zip fails the upload. Notebooks keep their code and Markdown cells but **drop every output**; a CSV keeps only its header and first rows. **Secrets** (private keys, AWS/GitHub/OpenAI/Google/Slack keys, `password = "..."` values) are replaced with `[REDACTED]` before chunking.
+- **Chunking.** `tree-sitter` cuts Python, JavaScript, TypeScript, Java, C and C++ along the syntax tree, one chunk per function or class (other files fall back to a token splitter). The cleaning step is skipped for code so indentation survives. Every chunk keeps its file path and line numbers.
+- **Prompt and model.** A code-specific prompt (copy names exactly, show code with its indentation, say when only part of something is visible) and a 3,000-token budget. A code chat uses the **local model only**: the cloud fallback is off for code unless `CODE_ALLOW_CLOUD_FALLBACK=true`.
+- **Citations** carry `file_path`, `start_line`, `end_line` and the language.
+- **Upload from the browser.** A folder is read with `<input webkitdirectory>`, filtered **by path** with a JavaScript copy of the server's file policy (a 500 MB `node_modules` is never opened), zipped with `fflate`, and sent through the normal upload. The server re-checks everything. A shared fixture, `backend/tests/policy_cases.json`, is checked by both a pytest and a Vitest so the two copies of the rules cannot drift.
+
+
 ## Engineering decisions
 
 Each one was measured or argued, not assumed:
@@ -129,6 +145,10 @@ Each one was measured or argued, not assumed:
 - **Token-bucket rate limits in Redis.** 10 questions per minute and 10 uploads per hour use a token bucket. A fixed-window counter caps questions at 100 per day. Each check is an atomic Lua script, and the limiter fails open if Redis is down.
 - **Random UUIDs in URLs.** Conversations are addressed by a random UUID, never by the internal integer id, so ids can't be guessed or counted.
 - **Local-first LLM with a fallback.** Ollama (Qwen3 8B) is the primary model. LangChain's `with_fallbacks` switches to Gemini on errors. No model available gives a clear 503; an exhausted quota gives 429.
+- **AST chunking on, everything else off.** On 17 code questions, cutting code along its syntax tree lifted dense Hit@5 from 0.71 to 0.86 and saved about 600 tokens per question. Three other ideas were built and measured, and stayed **off by default** because they did not clearly help: a `# File: path | symbol` chunk header (cost line-accurate citations, 1.00 to 0.86), splitting identifiers for keyword search (`take_token` to `take token`; no measurable change), and a project-map chunk listing every file and its symbols (within noise). The code for all three is kept behind settings.
+- **A shared fixture keeps browser and server rules in sync.** Filtering a folder in the browser is only a convenience; the server applies the full policy every time (a client-built zip is untrusted).
+- **Secrets are cut out before they can be stored.** Redaction runs in the loader, so a key never reaches Qdrant, a citation snippet or the model. Line numbers do not move (a key block keeps its line count). It only recognises well-known key shapes.
+- **No cloud for your code by default.** Sending retrieved source to Gemini would give a third party your code, so code chats stay on the local model unless you opt in.
 
 ## Screenshots
 
@@ -219,6 +239,19 @@ Known gaps, documented as strict `xfail` tests so a fix shows up immediately:
 2. The context block has no tamper-proof delimiter.
 3. The memory guard is a keyword filter, not a classifier.
 
+## Limitations
+
+What this project does not do, or has not proven:
+
+- **Whole-project questions are weak.** A question like "list every API router" needs a wide view, but each answer is built from only the top 5 passages. A project-map chunk (a list of every file and its functions) was built and measured, and it did not help measurably, so it stays off.
+- **The code evaluation is small.** It is a frozen copy of this project, 17 development questions and 8 held back; one question moves a number by about 6 to 12 points. The held-back questions were run once at the end with the shipped settings and scored lower than the development set (hybrid + rerank answers correct 0.71 against 0.86), as expected after tuning on the development questions. Read the numbers as "works, not perfect".
+- **The code prompt and context budget were never measured.** They were built and tested, but their evaluation was skipped; the numbers above compare chunking choices, not prompts.
+- **Secret redaction is a safety net.** It recognises well-known key shapes (private keys, AWS, GitHub, OpenAI, Google and Slack keys, `password = "..."` values). A custom secret format is not caught, and a harmless value named `password` may be blanked.
+- **Syntax-aware chunking covers six languages** (Python, JavaScript, TypeScript, Java, C, C++). Other text and code files fall back to a plain splitter.
+- **Speed depends on your machine.** On a laptop, an answer starts within a few seconds once the models are loaded, but the first question after a start takes about 30 seconds. Folder packing runs on the browser's main thread, and dragging a folder into the chat is not built (use the folder button).
+- **Not deployed.** It runs on your own machine. The full stack needs several GB of memory for its search models, plus a local LLM, which is more than most free cloud tiers allow, and the free Gemini tier is too small to be the main model.
+- **Security gaps that are known and tested as such** are listed under [Security](#security).
+
 ## Tech stack
 
 | Layer | Technology |
@@ -228,10 +261,11 @@ Known gaps, documented as strict `xfail` tests so a fix shows up immediately:
 | Background work | Celery with a Redis broker |
 | Search | Qdrant (dense and sparse vectors, RRF fusion); FastEmbed with `BAAI/bge-large-en-v1.5`, BM25 and `BAAI/bge-reranker-base` |
 | Document parsing | LangChain loaders, PyMuPDF, Unstructured, Tesseract OCR |
+| Code parsing | tree-sitter grammars (Python, JS/TS, Java, C, C++), a safe in-memory zip reader; `fflate` zips a folder in the browser |
 | LLM | Qwen3 8B through Ollama (local), Google Gemini (optional fallback), LangChain |
 | Memory | Postgres (conversation summaries), LangGraph `PostgresStore` (long-term facts) |
 | Auth | Clerk (JWT verified with JWKS, svix-signed webhooks) |
-| Quality | pytest (653 tests), RAGAS evaluation harness, LangSmith tracing (opt-in) |
+| Quality | pytest (1,077 tests), Vitest (286), two RAGAS evaluation harnesses (documents and code), LangSmith tracing (opt-in) |
 | Infrastructure | Docker Compose (Postgres, Qdrant, Redis, migrations, API, worker, health checks) |
 
 ## Running it locally
@@ -293,6 +327,8 @@ npm run dev
 
 Open **http://localhost:5173**, create an account, add a document with the paperclip and ask a question. The first question after a start downloads and loads about 3 GB of search models, so it takes a minute; they are cached in a Docker volume after that.
 
+**To try the codebase chat:** start a new chat and choose **Codebase**, then add files with the paperclip (source files or a `.zip`) or use the folder button (desktop only) to pick a project folder. A good first try is the `backend/app` folder of this repository: ask "What does the `take_token` function do?" or "How many questions per minute can a user ask, and where is that set?". Settings for this mode (all optional) are in `backend/.env.example`: `CODE_CHUNKER`, `CODE_CONTEXT_TOKENS`, `CODE_TOP_K`, `CODE_ALLOW_CLOUD_FALLBACK`, `CODE_QUOTA_MB`, and the experiments that stayed off, `CODE_CHUNK_HEADER`, `CODE_SPLIT_IDENTIFIERS`, `CODE_PROJECT_MAP`.
+
 ### Everyday commands
 
 Run these in `backend/`:
@@ -340,6 +376,7 @@ backend/
     routers/        HTTP routes (ask, documents, conversations, memory, users, webhooks)
     services/       business logic (ask flow, uploads, conversations, social messages, memory steps)
     ingestion/      loaders -> OCR -> cleaning -> chunking -> embeddings -> Qdrant
+                    codebase/ (file policy, secret redaction), loaders/zip_loader.py, chunking/ast_chunker.py
     retrieval/      query rewrite, hybrid search, reranking
     augmentation/   context builder and prompt
     generation/     LLM factory with fallback, streaming, citations, summaries
@@ -347,12 +384,15 @@ backend/
     core/           settings, Clerk auth, rate limits, CORS, tracing
     db/models/      SQLAlchemy models        worker/  Celery app and tasks
   alembic/          migrations
-  tests/            653 tests (integration-first)
-  eval/             golden set, metrics, RAGAS scoring, reports
+  tests/            1,077 tests (integration-first)
+  eval/             documents evaluation: golden set, metrics, RAGAS scoring, reports
+  eval_code/        code evaluation: frozen 24-file corpus, 25 questions, reports
 frontend/
   src/
     api/            axios client, SSE stream reader, error mapping
-    features/       chat, documents, memory (components, hooks, tests next to them)
-    auth/ theme/ components/ layout/ pages/ lib/
+    features/       home, chat, documents, memory (components, hooks, tests next to them)
+    lib/            file rules, codePolicy.js and zipFolder.js (browser side of the code upload)
+    auth/ theme/ components/ layout/ pages/
 docs/               architecture diagram and screenshots
+Plan-Codebase.md    the plan, security register and every measurement for the codebase mode
 ```
