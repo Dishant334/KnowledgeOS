@@ -3,17 +3,22 @@
 //            row_start, row_end, snippet,
 //            file_path, start_line, end_line, language }   <- source code only (all null for documents)
 
+// A code citation has a language or line numbers. A document citation can carry a `file_path` too (older PDF chunks hold the
+// loader's temp file), so the path alone does not make it code.
+const isCodeCitation = (raw) => Boolean(raw.language || raw.start_line)
+
 export function toCitation(raw) {
+  const code = isCodeCitation(raw)
   return {
     n: Number.parseInt(String(raw.marker).replace(/\D/g, ''), 10),
     documentId: raw.document_id,
     // CODEBASE-FEATURE: for code the path is the title (inside a zip source_name is the zip, file_path the file)
-    filename: raw.file_path || raw.source_name || 'Document',
-    filePath: raw.file_path || null,
+    filename: (code && raw.file_path) || raw.source_name || 'Document',
+    filePath: code ? raw.file_path || null : null,
     language: raw.language || null,
     startLine: raw.start_line || null,
     endLine: raw.end_line || null,
-    isCode: Boolean(raw.language || raw.file_path),
+    isCode: code,
     location: locationOf(raw),
     shortLocation: shortLocationOf(raw),
     snippet: raw.snippet || '',
@@ -31,7 +36,7 @@ function linesOf(raw, shortForm = false) {
 }
 
 function locationOf(raw) {
-  if (raw.file_path || raw.language) return linesOf(raw)
+  if (isCodeCitation(raw)) return linesOf(raw)
   if (raw.page_number) return `Page ${raw.page_number}`
   if (raw.slide_number) return `Slide ${raw.slide_number}`
   if (raw.sheet_name) {
@@ -44,7 +49,7 @@ function locationOf(raw) {
 
 // "p.3", "slide 4", "rows 2-9" (for the small source buttons under an answer)
 function shortLocationOf(raw) {
-  if (raw.file_path || raw.language) return linesOf(raw, true)
+  if (isCodeCitation(raw)) return linesOf(raw, true)
   if (raw.page_number) return `p.${raw.page_number}`
   if (raw.slide_number) return `slide ${raw.slide_number}`
   if (raw.row_start) return `rows ${raw.row_start}${raw.row_end && raw.row_end !== raw.row_start ? `-${raw.row_end}` : ''}`

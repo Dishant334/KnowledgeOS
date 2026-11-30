@@ -202,3 +202,32 @@ def test_stored_line_numbers_slice_the_uploaded_file_back_to_the_stored_chunk(cl
         assert text.strip("\n") in "".join(file_lines[start - 1:end])
         previous_start = start
     assert points[0].payload["metadata"]["start_line"] == 1
+
+
+# ---- regression: a PDF chunk carries a temp-file `file_path` (from PyMuPDFLoader); it must never look like code ----
+
+def test_a_pdf_chunk_with_a_loader_file_path_is_still_a_document_citation():
+    [c] = build_citations([scored("Employees get 24 days of leave.", page_number=2, doc_type="pdf", source_name="Handbook.pdf",
+                                  file_path="/var/folders/xx/T/tmpabc123.pdf")])
+    assert c.page_number == 2 and c.source_name == "Handbook.pdf"
+    assert (c.file_path, c.start_line, c.end_line, c.language) == (None, None, None, None)      # nothing code-like, no server path
+    assert c.snippet == "Employees get 24 days of leave."                                       # prose snippet, whitespace tidied
+
+
+def test_the_pdf_loader_does_not_keep_its_temp_file_path():
+    import fitz
+
+    from app.ingestion.loaders.pdf import PDFLoader
+
+    pdf = fitz.open()
+    pdf.new_page().insert_textbox(fitz.Rect(50, 50, 500, 300), "Annual leave is 24 days a year.")
+    documents = PDFLoader().load(pdf.tobytes(), "Handbook.pdf", {"doc_type": "pdf"})
+    assert documents and all("file_path" not in d.metadata for d in documents)
+    assert documents[0].metadata["page_number"] == 1 and documents[0].metadata["source"] == "Handbook.pdf"
+
+
+def test_a_code_chunk_is_recognised_by_its_doc_type_or_language():
+    by_type = build_citations([scored(CODE_TEXT, doc_type="code", file_path="a.py", start_line=1, end_line=2)])[0]
+    assert (by_type.file_path, by_type.start_line, by_type.end_line) == ("a.py", 1, 2)
+    by_language = build_citations([scored(CODE_TEXT, file_path="b.py", start_line=3, end_line=4, language="python")])[0]
+    assert by_language.language == "python" and by_language.file_path == "b.py"

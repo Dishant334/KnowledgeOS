@@ -48,7 +48,8 @@ class PDFLoader(BaseLoader):
                         page_content=document.page_content,
                         metadata={
                             **metadata,
-                            **document.metadata,
+                            # PyMuPDFLoader adds the temp file's path as `file_path`: drop it (meaningless, and a server path)
+                            **{k: v for k, v in document.metadata.items() if k != "file_path"},
                             "filename": filename,
                             "source": filename,
                             "file_type": "pdf",

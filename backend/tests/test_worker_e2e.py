@@ -326,3 +326,74 @@ def test_worker_process_killed_mid_task_is_recovered(client, worker, qdrant, use
     points = _points(qdrant, doc["id"])
     assert len(points) == len({p.payload["metadata"]["chunk_index"] for p in points}) > 0
     assert all(not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE for pid in killed)
+
+
+# --- a project zip in a code chat, through the REAL worker (Stage 9 only had mocked and in-process tests) ------------------
+
+def _project_zip() -> bytes:
+    import io
+    import zipfile
+
+    stack = (
+        "def balanced(expression):\n"
+        '    """True if every ( [ { is closed in the right order. Uses a stack."""\n'
+        "    pairs = {')': '(', ']': '[', '}': '{'}\n"
+        "    stack = []\n"
+        "    for ch in expression:\n"
+        "        if ch in '([{':\n"
+        "            stack.append(ch)\n"
+        "        elif ch in pairs:\n"
+        "            if not stack or stack.pop() != pairs[ch]:\n"
+        "                return False\n"
+        "    return not stack\n"
+    )
+    other = "def shout(text):\n    return text.upper() + '!'\n"
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("lab/stack_queue.py", stack)
+        archive.writestr("lab/strings.py", other)
+        archive.writestr("lab/README.md", "# Lab\n\nSmall exercises.\n")
+        archive.writestr("lab/node_modules/dep/index.js", "module.exports = 1\n")     # must be skipped
+        archive.writestr("lab/.env", "SECRET=1\n")                                     # must be skipped
+    return buffer.getvalue()
+
+
+def test_a_project_zip_in_a_code_chat_reaches_ready_and_answers_with_file_and_lines(client, worker, qdrant, user_headers, app):
+    from app.generation.llm import get_llm
+    from tests.conftest import make_fake_llm
+
+    chat = client.post("/conversations", headers=user_headers, json={"mode": "code"})
+    assert chat.status_code == 201, chat.text
+    chat_id = chat.json()["id"]
+
+    resp = client.post("/documents", headers=user_headers, data={"conversation_id": chat_id},
+                       files={"file": ("lab.zip", _project_zip(), "application/zip")})
+    assert resp.status_code == 201, resp.text
+    doc = resp.json()
+    assert doc["status"] == "pending"
+
+    final, _ = _wait(client, user_headers, doc["id"], worker=worker)
+    assert final["status"] == "ready", _error_message(doc["id"])
+
+    # the chat now owns the zip (this is what stops the "add a source file first" reply)
+    linked = client.get(f"/conversations/{chat_id}/documents", headers=user_headers).json()
+    assert [d["id"] for d in linked] == [doc["id"]]
+
+    points = _points(qdrant, doc["id"])
+    paths = {p.payload["metadata"]["file_path"] for p in points}
+    assert paths == {"stack_queue.py", "strings.py", "README.md"}          # the wrapper folder is stripped; node_modules and .env were skipped
+    for p in points:
+        meta = p.payload["metadata"]
+        assert meta["doc_type"] == "code" and meta["source_name"] == "lab.zip"
+        assert isinstance(meta["start_line"], int) and meta["start_line"] >= 1
+
+    app.dependency_overrides[get_llm] = lambda: make_fake_llm("It checks that brackets are closed in order, using a stack [1].")
+    try:
+        answer = client.post("/ask", headers=user_headers, json={"query": "What does the balanced function do?", "conversation_id": chat_id})
+    finally:
+        app.dependency_overrides.pop(get_llm, None)
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert "add a source file" not in body["answer"].lower()
+    cited = body["citations"][0]
+    assert cited["file_path"] == "stack_queue.py" and cited["language"] == "python" and cited["start_line"] >= 1

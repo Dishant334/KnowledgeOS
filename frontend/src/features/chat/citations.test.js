@@ -74,3 +74,27 @@ describe('toCitation', () => {
     })
   })
 })
+
+describe('a PDF citation that also carries a loader file_path (older chunks)', () => {
+  const pdf = {
+    marker: '[1]', document_id: 3, source_name: 'Handbook_2026.pdf', page_number: 2,
+    file_path: '/var/folders/xx/T/tmpabc123.pdf', start_line: null, end_line: null, language: null, snippet: 'Employees get 24 days.',
+  }
+
+  it('is shown as a document: the file name and the page, never the temp path', () => {
+    const c = toCitation(pdf)
+    expect(c.isCode).toBe(false)
+    expect(c.filename).toBe('Handbook_2026.pdf')
+    expect(c.filePath).toBeNull()
+    expect(c.location).toBe('Page 2')
+    expect(c.shortLocation).toBe('p.2')
+  })
+
+  it('a code citation still shows its path and lines', () => {
+    const c = toCitation({ marker: '[2]', source_name: 'app.zip', file_path: 'auth/jwt.py', start_line: 40, end_line: 43, language: 'python', snippet: 'x' })
+    expect(c.isCode).toBe(true)
+    expect(c.filename).toBe('auth/jwt.py')
+    expect(c.location).toBe('Lines 40-43')
+  })
+})
+

@@ -46,6 +46,9 @@ def build_citations(chunks: list[ScoredChunk]) -> list[Citation]:
     citations = []
     for i, scored_chunk in enumerate(chunks, start=1):
         metadata = scored_chunk.document.metadata
+        # CODEBASE-FEATURE: only a code chunk carries file path, lines and language. A PDF chunk can hold a `file_path` too
+        # (the loader's temp file): that must never be shown as a code location, nor leave the server.
+        is_code = metadata.get("doc_type") == "code" or bool(metadata.get("language"))
         citations.append(
             Citation(
                 marker=f"[{i}]",
@@ -58,14 +61,14 @@ def build_citations(chunks: list[ScoredChunk]) -> list[Citation]:
                 row_start=metadata.get("row_start"),
                 row_end=metadata.get("row_end"),
                 snippet=(
-                    make_code_snippet(scored_chunk.document.page_content)   # CODEBASE-FEATURE
-                    if metadata.get("language")
+                    make_code_snippet(scored_chunk.document.page_content)
+                    if is_code
                     else make_snippet(scored_chunk.document.page_content)
                 ),
-                file_path=metadata.get("file_path"),                           # CODEBASE-FEATURE
-                start_line=metadata.get("start_line"),
-                end_line=metadata.get("end_line"),
-                language=metadata.get("language"),
+                file_path=metadata.get("file_path") if is_code else None,
+                start_line=metadata.get("start_line") if is_code else None,
+                end_line=metadata.get("end_line") if is_code else None,
+                language=metadata.get("language") if is_code else None,
             )
         )
     return citations
