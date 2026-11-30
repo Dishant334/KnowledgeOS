@@ -1,5 +1,5 @@
 import { useRef } from 'react'
-import { ACCEPT_ATTRIBUTE } from '../../lib/files'
+import { acceptAttributeFor } from '../../lib/files'
 import { ripple } from '../../lib/ripple'
 import UploadChip from '../documents/UploadChip'
 
@@ -8,8 +8,10 @@ import UploadChip from '../documents/UploadChip'
 // the box moves from the middle to the bottom); each file shows as a chip above the box with its live status.
 // While an answer is being written (`busy`) the send button becomes a Stop button and Enter does not send.
 // `notice` is an optional element shown above everything (for example "your question is waiting for a document").
-export default function Composer({ value, onChange, onSubmit, uploads, busy = false, onStop, notice = null }) {
+// `mode` ('docs' | 'code'): decides which files the paperclip offers and the hint in the box (CODEBASE-FEATURE).
+export default function Composer({ value, onChange, onSubmit, uploads, busy = false, onStop, notice = null, mode = 'docs' }) {
   const input = useRef(null)
+  const folderInput = useRef(null)
   const field = useRef(null)
 
   return (
@@ -42,24 +44,51 @@ export default function Composer({ value, onChange, onSubmit, uploads, busy = fa
             ref={input}
             type="file"
             multiple
-            accept={ACCEPT_ATTRIBUTE}
+            accept={acceptAttributeFor(mode)}
             hidden
             onChange={(e) => {
               uploads?.addFiles(e.target.files)
               e.target.value = ''
             }}
           />
+          {/* CODEBASE-FEATURE (Stage 11): a code chat can also take a whole folder (zipped in the browser, see lib/zipFolder.js) */}
+          {mode === 'code' && (
+            <input
+              ref={folderInput}
+              type="file"
+              webkitdirectory=""
+              hidden
+              data-testid="folder-input"
+              onChange={(e) => {
+                uploads?.addFolder(e.target.files)
+                e.target.value = ''
+              }}
+            />
+          )}
           <button
             type="button"
             onClick={() => input.current.click()}
-            aria-label="Add documents"
-            title="Add documents"
+            aria-label={mode === 'code' ? 'Add source files or a zip' : 'Add documents'}
+            title={mode === 'code' ? 'Add source files or a zip' : 'Add documents'}
             className="grid size-10 shrink-0 place-items-center rounded-xl text-stone-600 transition hover:bg-stone-100 hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-brand-700 motion-safe:active:scale-95"
           >
             <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
               <path d="M21 11.5l-8.6 8.6a5.5 5.5 0 01-7.8-7.8l8.9-8.9a3.7 3.7 0 015.2 5.2l-8.9 8.9a1.8 1.8 0 01-2.6-2.6l8.2-8.2" />
             </svg>
           </button>
+          {mode === 'code' && (
+            <button
+              type="button"
+              onClick={() => folderInput.current.click()}
+              aria-label="Choose a project folder"
+              title="Choose a project folder"
+              className="grid size-10 shrink-0 place-items-center rounded-xl text-stone-600 transition hover:bg-stone-100 hover:text-accent-ink focus-visible:outline-2 focus-visible:outline-brand-700 motion-safe:active:scale-95 [@media(pointer:coarse)]:hidden"
+            >
+              <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 7.5A1.5 1.5 0 014.5 6H9l2 2.5h8.5A1.5 1.5 0 0121 10v8a1.5 1.5 0 01-1.5 1.5h-15A1.5 1.5 0 013 18V7.5z" />
+              </svg>
+            </button>
+          )}
           <textarea
             ref={field}
             rows={1}
@@ -71,7 +100,7 @@ export default function Composer({ value, onChange, onSubmit, uploads, busy = fa
                 if (value.trim() && !busy) onSubmit(value.trim())
               }
             }}
-            placeholder="Ask about your documents..."
+            placeholder={mode === 'code' ? 'Ask about your code...' : 'Ask about your documents...'}
             aria-label="Your question"
             className="max-h-36 min-h-10 flex-1 resize-none bg-transparent px-2 py-2 text-ink placeholder:text-stone-500 focus:outline-none [field-sizing:content]"
           />
@@ -100,7 +129,11 @@ export default function Composer({ value, onChange, onSubmit, uploads, busy = fa
           )}
         </form>
       </div>
-      <p className="mt-2 text-center text-xs text-stone-600">Answers come only from your uploaded documents.</p>
+      <p className="mt-2 text-center text-xs text-stone-600">
+        {mode === 'code'
+          ? 'Answers come only from your uploaded code. Add files, a .zip (macOS: right-click, Compress. Windows: Send to, Compressed folder) or choose a folder.'
+          : 'Answers come only from your uploaded documents.'}
+      </p>
     </div>
   )
 }

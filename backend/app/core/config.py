@@ -1,5 +1,7 @@
 import os
 
+from typing import Literal
+
 from pydantic import Field
 from pydantic_settings import BaseSettings,SettingsConfigDict
 
@@ -23,6 +25,29 @@ class Settings(BaseSettings):
      # --- CORS (app/core/cors.py): browser origins allowed to call the API, comma-separated ---
      # Default: the Vite dev server. Deployed: set your real frontend address(es). Empty = CORS off.
      cors_origins: str = "http://localhost:5173"
+
+     # --- Source code chunking (CODEBASE-FEATURE, Stage 6) ---
+     #   ast       follow the syntax tree (tree-sitter): one chunk per function/method/class; falls back to the splitter per file
+     #   splitter  the Stage 2 keyword/line splitter only (also the instant way to switch the AST chunker off)
+     # code_chunk_header puts "# File: path | Class.method" in front of each chunk's text (both searches then see it).
+     code_chunker: Literal["ast", "splitter"] = "ast"
+     code_chunk_header: bool = False
+     # Identifier-aware keyword search (code chats only): BM25 also sees the parts of take_token / TokenBucket.
+     code_split_identifiers: bool = False   # eval (Stage 7): no measurable gain on the dev split, so off; the code stays
+     # Project map (Stage 10): a project zip also gets one chunk listing every file and what it defines (no LLM call).
+     code_project_map: bool = False
+     # Per-user storage cap for code uploads (Stage 12, S17): the total size of their code files and project zips.
+     code_quota_mb: int = Field(200, ge=1)
+    # Code prompt budget (Stage 8). Documents keep 3,000 tokens and 5 chunks. Capped at 4,500 so that context + history +
+     # summary + memory + answer still fit Ollama's 8,192-token window.
+     code_context_tokens: int = Field(3000, ge=500, le=4500)
+     code_top_k: int = Field(5, ge=1, le=12)
+     # S7: a code chat answers with the primary model only. True lets the cloud fallback see the retrieved source code.
+     code_allow_cloud_fallback: bool = False
+     # Ingestion time limits (Stage 9, S9): a big project zip must not occupy a worker forever. At the soft limit the
+     # document is marked failed ("took too long") and its vectors are removed; the hard limit kills the task.
+     ingest_soft_time_limit_seconds: int = Field(900, ge=60)
+     ingest_time_limit_seconds: int = Field(960, ge=90)
 
      # --- Rate limiting (app/core/rate_limit.py; the counters live in Redis) ---
      # Per user. /ask and /ask/stream share one budget. If Redis is down the limiter lets requests through.

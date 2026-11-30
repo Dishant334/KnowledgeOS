@@ -100,12 +100,12 @@ export default function Footer() {
           {/* left: the promise, and the two ways in */}
           <div>
             <p className="max-w-xl font-display text-4xl font-semibold leading-[1.05] tracking-tight sm:text-5xl">
-              Ask your documents.
+              Ask your docs and code.
               <br />
               <span className="text-accent-ink">Check every answer.</span>
             </p>
             <p className="mt-5 max-w-md text-stone-600">
-              KnowledgeOS reads your files, answers in plain language, and points every claim to the passage it came from. It runs on
+              KnowledgeOS reads your documents and source code, answers in plain language, and points every claim to the passage it came from. It runs on
               your own computer.
             </p>
             <div className="mt-8 flex flex-wrap gap-3">

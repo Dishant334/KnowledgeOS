@@ -1,0 +1,128 @@
+{
+ "dense": {
+  "questions": 17,
+  "hit@5": 0.8571428571428571,
+  "recall@5": 0.9166666666666667,
+  "precision@5": 0.2285714285714286,
+  "mrr": 0.7321428571428571,
+  "hit_in_prompt": 0.8571428571428571,
+  "chunks_in_prompt": 5.0,
+  "answer_correct": 0.8571428571428571,
+  "false_abstention": 0.0,
+  "citation_hit": 0.0,
+  "citation_precision": 0.0,
+  "citation_line_hit": 0.9285714285714286,
+  "citation_line_precision": 0.8476190476190476,
+  "refuses_out_of_scope": 1.0,
+  "retrieval_ms_p50": 331.6801249748096,
+  "generation_s_p50": 6.461654374958016,
+  "generation_s_p95": 12.522820290992968,
+  "tokens_per_question": 1742.8235294117646,
+  "hit@5_by_type": {
+   "direct": [
+    1.0,
+    5
+   ],
+   "paraphrase": [
+    1.0,
+    3
+   ],
+   "distractor": [
+    1.0,
+    2
+   ],
+   "multi": [
+    1.0,
+    2
+   ],
+   "global": [
+    0.0,
+    2
+   ]
+  }
+ },
+ "hybrid": {
+  "questions": 17,
+  "hit@5": 0.8571428571428571,
+  "recall@5": 0.9166666666666667,
+  "precision@5": 0.2285714285714286,
+  "mrr": 0.7738095238095238,
+  "hit_in_prompt": 0.8571428571428571,
+  "chunks_in_prompt": 5.0,
+  "answer_correct": 0.9285714285714286,
+  "false_abstention": 0.0,
+  "citation_hit": 0.0,
+  "citation_precision": 0.0,
+  "citation_line_hit": 0.9285714285714286,
+  "citation_line_precision": 0.7738095238095238,
+  "refuses_out_of_scope": 1.0,
+  "retrieval_ms_p50": 305.95695797819644,
+  "generation_s_p50": 6.311707082903013,
+  "generation_s_p95": 17.947522124974057,
+  "tokens_per_question": 1693.4705882352941,
+  "hit@5_by_type": {
+   "direct": [
+    1.0,
+    5
+   ],
+   "paraphrase": [
+    1.0,
+    3
+   ],
+   "distractor": [
+    1.0,
+    2
+   ],
+   "multi": [
+    0.5,
+    2
+   ],
+   "global": [
+    0.5,
+    2
+   ]
+  }
+ },
+ "hybrid+rerank": {
+  "questions": 17,
+  "hit@5": 0.7857142857142857,
+  "recall@5": 0.9047619047619048,
+  "precision@5": 0.2285714285714286,
+  "mrr": 0.7976190476190476,
+  "hit_in_prompt": 0.7857142857142857,
+  "chunks_in_prompt": 5.0,
+  "answer_correct": 0.9285714285714286,
+  "false_abstention": 0.0,
+  "citation_hit": 0.0,
+  "citation_precision": 0.0,
+  "citation_line_hit": 0.8571428571428571,
+  "citation_line_precision": 0.7380952380952381,
+  "refuses_out_of_scope": 1.0,
+  "retrieval_ms_p50": 2769.4347919896245,
+  "generation_s_p50": 6.195139583083801,
+  "generation_s_p95": 12.993527959100902,
+  "tokens_per_question": 1839.235294117647,
+  "hit@5_by_type": {
+   "direct": [
+    1.0,
+    5
+   ],
+   "paraphrase": [
+    1.0,
+    3
+   ],
+   "distractor": [
+    1.0,
+    2
+   ],
+   "multi": [
+    0.0,
+    2
+   ],
+   "global": [
+    0.5,
+    2
+   ]
+  }
+ }
+}

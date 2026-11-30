@@ -9,9 +9,9 @@ const STEPS = [
   {
     n: '01',
     title: 'Ingestion',
-    lead: 'Upload PDFs, Word, PowerPoint, Excel, CSV, Markdown or HTML.',
+    lead: 'Upload documents, source files or a whole project zip (or pick a folder).',
     details: [
-      { h: 'Check the file', t: 'Only supported types, up to 20 MB. A hash spots a file you already uploaded, so it is never stored twice.' },
+      { h: 'Check the file', t: 'Only supported types, up to 20 MB (a project zip is checked entry by entry). A hash spots a file you already uploaded, so it is never stored twice.' },
       { h: 'Save it', t: 'The bytes go into Postgres and the file is linked to the chat it was added to. Status: pending.' },
       { h: 'Hand it to a worker', t: 'A task is queued through Redis and a Celery worker picks it up, so the upload returns at once.' },
     ],
@@ -22,10 +22,10 @@ const STEPS = [
     title: 'Processing',
     lead: 'The worker reads the file, cleans the text and cuts it into chunks.',
     details: [
-      { h: 'Load', t: 'A loader for each file type extracts the text and remembers where it came from: page, slide, sheet and rows.' },
+      { h: 'Load', t: 'A loader for each file type extracts the text and remembers where it came from: page, slide, sheet and rows, or file and lines for code. Keys and passwords in code are replaced with [REDACTED].' },
       { h: 'OCR for scans', t: 'A page with almost no text is treated as a scan: it is rendered at 300 DPI and read with Tesseract, with a retry if confidence is under 60%.' },
       { h: 'Clean', t: 'Control characters, hyphenated line breaks, headers and footers repeated on many pages, and duplicate lines are removed.' },
-      { h: 'Chunk', t: 'Pieces of up to 512 tokens with a 64-token overlap. Slides stay whole, spreadsheets go 20 rows at a time, HTML splits at its headings.' },
+      { h: 'Chunk', t: 'Pieces of up to 512 tokens with a 64-token overlap. Slides stay whole, spreadsheets go 20 rows at a time, HTML splits at its headings, code at its functions and classes.' },
     ],
     chips: ['PyMuPDF', 'Tesseract', 'LangChain'],
   },
@@ -54,10 +54,10 @@ const STEPS = [
   {
     n: '05',
     title: 'Query',
-    lead: 'You ask in plain language, in a chat that has its own documents.',
+    lead: 'You ask in plain language, in a chat that has its own documents or codebase.',
     details: [
       { h: 'Shortcuts', t: 'Greetings and introductions are answered by rules, with no search and no model call.' },
-      { h: 'Needs documents', t: 'A chat with no files gets a short "add a document first" reply.' },
+      { h: 'Needs documents', t: 'A chat with no files gets a short reply asking you to add one.' },
       { h: 'Fair use', t: 'Rate limits are checked first, so a refused question costs nothing.' },
     ],
     chips: ['FastAPI', 'Clerk', 'Redis'],
@@ -90,9 +90,9 @@ const STEPS = [
     title: 'Generation',
     lead: 'The model writes the answer, and every claim points to its source.',
     details: [
-      { h: 'Call the model', t: 'Qwen3 8B through Ollama runs locally. If it fails, Gemini takes over, when one is configured.' },
+      { h: 'Call the model', t: 'Qwen3 8B through Ollama runs locally. If it fails, Gemini takes over when one is configured, but never for code unless you allow it.' },
       { h: 'Stream', t: 'Words reach your browser as server-sent events while they are written, and Stop cancels the answer.' },
-      { h: 'Map the citations', t: 'The [n] numbers in the answer are matched back to real chunks. Only the sources actually cited come back, each with a 600-character passage.' },
+      { h: 'Map the citations', t: 'The [n] numbers in the answer are matched back to real chunks. Only the sources actually cited come back, each with a 600-character passage, plus file and line numbers for code.' },
       { h: 'Save and remember', t: 'The turn is saved in Postgres; long chats get a rolling summary and durable facts go to your memory.' },
     ],
     chips: ['Ollama', 'Qwen3 8B', 'Gemini', 'SSE'],

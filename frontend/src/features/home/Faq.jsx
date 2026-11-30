@@ -9,31 +9,31 @@ import { useState } from 'react'
 const FAQS = [
   {
     q: 'Which files can I upload?',
-    a: 'PDF, Word, PowerPoint, Excel, CSV, Markdown and HTML, up to 20 MB each. Scanned pages are read with OCR (Tesseract), so a scan of a printed handbook works too. Images on their own are not accepted.',
+    a: 'In a Documents chat: PDF, Word, PowerPoint, Excel, CSV, Markdown and HTML. In a Codebase chat: source files, or a whole project as a zip or a folder (node_modules, images and secret files are skipped). Up to 20 MB each. Scanned pages are read with OCR (Tesseract), so a scan of a printed handbook works too. Images on their own are not accepted.',
   },
   {
-    q: 'Do my documents leave my computer?',
-    a: 'Not by default. The answers are written by a model that runs on your own machine (Qwen3 8B through Ollama), and the embedding and reranking models run locally too, so there is no paid API and your files stay yours. One optional exception: if you configure Gemini as a fallback, the text of the passages used for an answer is sent to Google when the local model fails. Leave that setting empty to stay fully local.',
+    q: 'Do my files or my code leave my computer?',
+    a: 'Not by default. The answers are written by a model that runs on your own machine (Qwen3 8B through Ollama), and the embedding and reranking models run locally too, so there is no paid API and your documents and code stay yours. One optional exception: if you configure Gemini as a fallback, the text of the passages used for an answer is sent to Google when the local model fails. Leave that setting empty to stay fully local. Code chats never use that fallback unless you switch it on.',
   },
   {
     q: 'Can it make things up?',
-    a: 'It is built not to. The model is told to answer only from the passages it is given and to cite each claim as [1], [2]… The numbers are matched back to real passages by code, so it cannot cite a source it was not given, and you can click any citation to read the exact passage. If your documents do not contain the answer, it says so. In the project\'s own evaluation it answered 93% of 45 questions correctly and refused all 3 questions that the documents could not answer.',
+    a: 'It is built not to. The model is told to answer only from the passages it is given and to cite each claim as [1], [2]… The numbers are matched back to real passages by code, so it cannot cite a source it was not given, and you can click any citation to read the exact passage (for code: the file and lines). If your documents do not contain the answer, it says so. In the project\'s own evaluations it answered 93% of 45 document questions correctly and refused all 3 that the documents could not answer. For code it answered 86% of 17 questions and 71% of 8 held-back ones, so on code treat it as a fast guide and check the cited lines.',
   },
   {
-    q: 'Why does every chat have its own documents?',
-    a: 'So projects never get mixed up. A document belongs to the chat it was added to, and a question searches only that chat\'s files. A chat with no documents cannot answer questions about them, so it asks you to add one first. Deleting a chat keeps its documents; deleting a document removes it everywhere.',
+    q: 'Why does every chat have its own files?',
+    a: 'So projects never get mixed up. A file belongs to the chat it was added to, and a question searches only that chat\'s files. A chat with nothing added cannot answer, so it asks you to add something first. Deleting a chat keeps its documents; deleting a document removes it everywhere. A chat is created as Documents or Codebase and keeps that for life, so a PDF never ends up in a code chat and source code never in a documents chat.',
   },
   {
     q: 'What does "Remembers you" remember?',
-    a: 'Short facts about you that help across chats, such as your role, your office or how you like answers written: up to 15 facts of 200 characters. They are used as background only, never as a source for an answer. You can see every fact, add your own, delete any of them, or forget everything. Passwords, secrets and anything that looks like an instruction are refused and never stored.',
+    a: 'Short facts about you that help across all your chats, documents or code, such as your role, your office or how you like answers written: up to 15 facts of 200 characters. They are used as background only, never as a source for an answer. You can see every fact, add your own, delete any of them, or forget everything. Passwords, secrets and anything that looks like an instruction are refused and never stored.',
   },
   {
     q: 'What if a document contains hidden instructions?',
-    a: 'Document text is treated as untrusted data, not as instructions. It is placed only inside a separate context block, never in your question, and tests that assume a fully compromised model show it cannot invent citations or reach another user\'s files. Known gaps are written down openly in the README: the model\'s output is not filtered, so a markdown image link in an answer would not be removed by the API. The app itself is safe because it shows answers as plain text and never renders markdown or HTML.',
+    a: 'Document text, and code comments and docstrings, are treated as untrusted data, not as instructions. It is placed only inside a separate context block, never in your question, and tests that assume a fully compromised model show it cannot invent citations or reach another user\'s files. Known gaps are written down openly in the README: the model\'s output is not filtered, so a markdown image link in an answer would not be removed by the API. The app itself is safe because it shows answers as plain text and never renders markdown or HTML.',
   },
   {
     q: 'Can other users see my files?',
-    a: 'No. Every search is filtered by your user id and by the chat\'s documents, inside the search itself, so another user\'s passages can never come back. Sign-in is handled by Clerk, every route checks your token, and chats are addressed by random IDs that cannot be guessed or counted.',
+    a: 'No. Every search is filtered by your user id and by the chat\'s documents, inside the search itself, so another user\'s passages can never come back. Sign-in is handled by Clerk, every route checks your token, and chats are addressed by random IDs that cannot be guessed or counted. Keys and passwords found inside code are replaced with [REDACTED] before anything is indexed.',
   },
   {
     q: 'How fast is it?',
@@ -41,15 +41,15 @@ const FAQS = [
   },
   {
     q: 'Are there limits on how much I can use it?',
-    a: 'Yes, to keep one person from using everything: 10 questions a minute, 100 questions a day and 10 uploads an hour, per user. If you hit one, you see how many seconds to wait, and a refused question costs nothing.',
+    a: 'Yes, to keep one person from using everything: 10 questions a minute, 100 questions a day and 10 uploads an hour, per user. If you hit one, you see how many seconds to wait, and a refused question costs nothing. Code storage is capped at 200 MB per user.',
   },
   {
     q: 'What happens if I upload the same file twice?',
-    a: 'It is recognised by its content (a hash), not by its name, so it is never stored or indexed twice. You see "Already in your library" and the existing copy is used.',
+    a: 'It is recognised by its content (a hash), not by its name, so a file or a project zip is never stored or indexed twice. You see "Already in your library" and the existing copy is used.',
   },
   {
     q: 'Is it free, and how do I run it?',
-    a: 'It needs no paid API: the models are open-source and run locally. Postgres, Qdrant and Redis start with one Docker Compose command, the backend is FastAPI and the frontend is React. The README has the setup step by step, and the whole backend runs against a test suite of 653 tests.',
+    a: 'It needs no paid API: the models are open-source and run locally, for documents and for code. Postgres, Qdrant and Redis start with one Docker Compose command, the backend is FastAPI and the frontend is React. The README has the setup step by step, and the whole backend runs against a test suite of 1,077 tests.',
   },
 ]
 

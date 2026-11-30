@@ -51,17 +51,17 @@ const STACK_MESS = [
 const FEATURES = [
   {
     title: 'Answers with sources',
-    text: 'Every answer points to the exact passage it came from. Click it and read the source.',
+    text: 'Every answer points to the exact passage, or the file and lines for code. Click it and read the source.',
     icon: <path d="M5 4h14a1 1 0 011 1v11a1 1 0 01-1 1h-9l-4 3v-3H5a1 1 0 01-1-1V5a1 1 0 011-1zM8 9h8M8 12.5h5" />,
   },
   {
     title: 'Reads real files',
-    text: 'PDF, Word, PowerPoint, Excel, CSV, Markdown and HTML. Scans are read with OCR.',
+    text: 'PDF, Word, Excel, CSV, Markdown, scans (OCR), source code and project zips.',
     icon: <path d="M7 3h7l5 5v13H7zM14 3v5h5M10 13h6M10 17h6" />,
   },
   {
     title: 'One chat, its own files',
-    text: 'Documents belong to the chat they are added to, so projects never get mixed up.',
+    text: 'Files belong to the chat they are added to, as Documents or Codebase, so projects never mix.',
     icon: <path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" />,
   },
   {
