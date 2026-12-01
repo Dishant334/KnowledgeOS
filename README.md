@@ -18,7 +18,7 @@ Start a chat in one of two modes. In a **Documents** chat you upload PDFs, Word,
 ![Clerk](https://img.shields.io/badge/Clerk-6C47FF?logo=clerk&logoColor=white)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?logo=docker&logoColor=white)
 
-![A cited answer with its source passage open](docs/screenshots/chat-light.png)
+![A documents chat: two PDFs, two cited answers, and the source passage open](docs/screenshots/docs-answer.png)
 
 <!-- Demo video: add the YouTube link here, as a clickable thumbnail -->
 
@@ -45,7 +45,7 @@ Start a chat in one of two modes. In a **Documents** chat you upload PDFs, Word,
 - **Files belong to a chat.** Files you add to a conversation are the only ones its questions search, so two projects never mix.
 - **Chat with a codebase.** Upload a file, a project `.zip`, or pick a folder: the browser filters it by path (no `node_modules`, images or secret files) and zips it. The server reads it safely in memory, blanks out secrets, cuts the code along its syntax tree and cites `path · lines a-b`.
 - **Streaming.** The answer appears word by word, and you can stop it at any time.
-- **Remembers you.** Short facts about you, like your role, projects and preferences, carry across all your chats. Long chats are summarised so nothing is lost. You can see, add and delete every fact.
+- **Remembers you.** Short facts about you, like your name, role, projects and preferences, carry across all your chats, and "who am I?" is answered from what it saved. Long chats are summarised so nothing is lost. You can see, add and delete every fact.
 - **Everyday polish.** Chats are grouped by day and can be renamed or deleted. Uploads show live status. Greetings get instant answers. It has dark mode and a phone layout.
 - **Free to run.** Embeddings, reranking and the LLM (Qwen3 8B through Ollama) all run locally. Gemini is an optional cloud fallback.
 
@@ -152,13 +152,19 @@ Each one was measured or argued, not assumed:
 
 ## Screenshots
 
-| Sign in | Start a chat |
-|---|---|
-| ![Sign-in page](docs/screenshots/sign-in.png) | ![Empty chat with a question being typed](docs/screenshots/new-chat.png) |
-| **What it remembers about you** | **Dark mode** |
-| ![Memory dialog](docs/screenshots/memory.png) | ![Dark mode with a cited answer](docs/screenshots/chat-dark.png) |
+Taken from the demo recording of the running app.
 
-<p align="center"><img src="docs/screenshots/phone.png" width="280" alt="Phone layout: the source opens as a bottom sheet"><br><em>On a phone the source opens as a bottom sheet.</em></p>
+| Home page | Sign up |
+|---|---|
+| ![Home page with the interactive knowledge map](docs/screenshots/home.png) | ![Create your account](docs/screenshots/sign-up.png) |
+| **Choose a mode for every chat** | **Documents: cited answers, source open** |
+| ![The new-chat screen with the Documents and Codebase modes](docs/screenshots/modes.png) | ![Two PDFs, two cited answers and the source passage](docs/screenshots/docs-answer.png) |
+| **Codebase: two project zips in one chat** | **Codebase: the answer cites the file and its lines** |
+| ![A codebase chat with two zips being read](docs/screenshots/code-chat.png) | ![A code answer with the source file and line numbers](docs/screenshots/code-source.png) |
+| **Another project, another source** | **Dark mode** |
+| ![The weather app's api.py as a source](docs/screenshots/code-weather.png) | ![Home page in dark mode](docs/screenshots/home-dark.png) |
+| **What it remembers about you** | **On a phone** |
+| ![Memory dialog](docs/screenshots/memory.png) | ![The source opens as a bottom sheet](docs/screenshots/phone.png) |
 
 ## Results
 
@@ -212,8 +218,8 @@ AST chunking is the one clear win (dense Hit@5 0.71 to 0.86, answers correct up 
 
 | | Tests | What they cover |
 |---|---|---|
-| **Backend** (pytest) | **1077 passing** (95% line coverage was measured at 653 tests) | Mostly integration tests against **real** Postgres, Qdrant and Redis, the real embedding and reranking models, and a real Celery worker end to end. The LLM is faked for determinism, and a smaller set runs against real local Qwen. Includes auth, rate limits, ingestion of every file type, retrieval, citations, memory and prompt injection. |
-| **Frontend** (Vitest + Testing Library) | **286 passing, under 2 s** | Error mapping, the SSE stream parser (split chunks, cut-off streams, abort), components, upload and conversation hooks (with fake timers), and an integration test of the whole chat screen. The API and Clerk are mocked. |
+| **Backend** (pytest) | **1098 passing** (95% line coverage was measured at 653 tests) | Mostly integration tests against **real** Postgres, Qdrant and Redis, the real embedding and reranking models, and a real Celery worker end to end. The LLM is faked for determinism, and a smaller set runs against real local Qwen. Includes auth, rate limits, ingestion of every file type, retrieval, citations, memory and prompt injection. |
+| **Frontend** (Vitest + Testing Library) | **290 passing, under 2 s** | Error mapping, the SSE stream parser (split chunks, cut-off streams, abort), components, upload and conversation hooks (with fake timers), and an integration test of the whole chat screen. The API and Clerk are mocked. |
 
 ## Security
 
@@ -265,7 +271,7 @@ What this project does not do, or has not proven:
 | LLM | Qwen3 8B through Ollama (local), Google Gemini (optional fallback), LangChain |
 | Memory | Postgres (conversation summaries), LangGraph `PostgresStore` (long-term facts) |
 | Auth | Clerk (JWT verified with JWKS, svix-signed webhooks) |
-| Quality | pytest (1,077 tests), Vitest (286), two RAGAS evaluation harnesses (documents and code), LangSmith tracing (opt-in) |
+| Quality | pytest (1,098 tests), Vitest (290), two RAGAS evaluation harnesses (documents and code), LangSmith tracing (opt-in) |
 | Infrastructure | Docker Compose (Postgres, Qdrant, Redis, migrations, API, worker, health checks) |
 
 ## Running it locally
@@ -384,7 +390,7 @@ backend/
     core/           settings, Clerk auth, rate limits, CORS, tracing
     db/models/      SQLAlchemy models        worker/  Celery app and tasks
   alembic/          migrations
-  tests/            1,077 tests (integration-first)
+  tests/            1,098 tests (integration-first)
   eval/             documents evaluation: golden set, metrics, RAGAS scoring, reports
   eval_code/        code evaluation: frozen 24-file corpus, 25 questions, reports
 frontend/
