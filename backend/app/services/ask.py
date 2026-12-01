@@ -271,7 +271,8 @@ def ask_stream(db: Session, user_id: int, request: AskRequest, llm) -> Iterator[
             db.add(conversation)
             db.flush()  # gives the conversation an id (committed with the turn)
         remembered, full = _remember_self_facts(user_id, self_facts, conversation.id) if self_facts else ([], False)
-        reply = social_reply(analysis, remembered, full, has_documents=bool(document_ids))
+        known = _load_memories(user_id) if "ask_me" in analysis.social else None   # "who am i": answered from long-term memory
+        reply = social_reply(analysis, remembered, full, has_documents=bool(document_ids), known=known)
         yield "token", reply
         response, conversation = _save_turn(db, user_id, conversation, request.query, reply, [], False)
         yield "done", response

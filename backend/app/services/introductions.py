@@ -42,6 +42,8 @@ _ARTICLE = r"(?:a|an)"
 _SOCIAL = [
     ("how_are_you", re.compile(r"^(?:and\s+)?(?:how (?:are|r) (?:you|u|ya)(?: doing)?(?: today)?|how(?:'s| is) it going|how do you do|what'?s up|sup|wassup|you good)$", re.I)),
     ("ask_name", re.compile(r"^(?:and\s+)?(?:what(?:'s| is) your name|who are (?:you|u)|what are (?:you|u)|your name|tell me about yourself|introduce yourself)$", re.I)),
+    # questions about the USER, answered from long-term memory: "who am i", "what's my name", "what do you know about me"
+    ("ask_me", re.compile(r"^(?:and\s+)?(?:who (?:am|m) i|who i am|what(?:'s| is|s) my name|do (?:you|u) (?:know|remember) (?:me|who i am|my name)|what do (?:you|u) (?:know|remember) about me|tell me about (?:me|myself))$", re.I)),
     ("capabilities", re.compile(r"^(?:what can (?:you|u) do|how can (?:you|u) help(?: me)?|help)$", re.I)),
     ("nice_to_meet", re.compile(r"^(?:nice|glad|pleased|good) to meet (?:you|u)(?: too)?$", re.I)),
     ("thanks", re.compile(r"^(?:thanks?(?: you)?(?: (?:so|very) much)?|thank u|thx|ty|cheers)$", re.I)),
@@ -160,8 +162,20 @@ GREETING_REPLY = (
 )
 
 
-def social_reply(analysis: Analysis, saved: list[SelfFact], memory_full: bool, has_documents: bool) -> str:
-    """One friendly answer that covers every part of a social message (`saved` = facts now in memory)."""
+def _about_you(known: list[str]) -> str:
+    """What the assistant remembers about the user, in one or two sentences (`known` = their stored facts)."""
+    prefix = NAME_PREFIX.lower()
+    name = next((t[len(NAME_PREFIX):].strip() for t in known if t.lower().startswith(prefix)), None)
+    others = [t.strip().rstrip(".") for t in known if not t.lower().startswith(prefix)]
+    if not name and not others:
+        return 'I don\'t know who you are yet. Tell me, for example "my name is Dishant", and I\'ll remember it.'
+    lead = f"You're {name}." if name else "Here is what I remember about you."
+    more = (" I also remember: " if name else " ") + "; ".join(others) + "." if others else ""
+    return lead + more + ' You can see or delete this under "What I remember about you".'
+
+
+def social_reply(analysis: Analysis, saved: list[SelfFact], memory_full: bool, has_documents: bool, known: list[str] | None = None) -> str:
+    """One friendly answer that covers every part of a social message (`saved` = facts now in memory, `known` = ALL stored facts)."""
     social, facts = analysis.social, analysis.facts
     name = next((f.value for f in facts if f.kind == "name"), None)
 
@@ -183,6 +197,8 @@ def social_reply(analysis: Analysis, saved: list[SelfFact], memory_full: bool, h
         parts.append("I'm doing well, thanks for asking.")
     if "thanks" in social:
         parts.append("You're welcome!")
+    if "ask_me" in social:
+        parts.append(_about_you(known or []))
     if "ask_name" in social or "capabilities" in social:
         parts.append(ABOUT_ME)
     if facts:

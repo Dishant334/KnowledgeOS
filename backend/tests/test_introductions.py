@@ -178,3 +178,51 @@ def test_small_talk_in_a_chat_with_documents_never_searches_or_calls_the_llm(cli
     monkeypatch.setattr(service, "retrieve", lambda *a, **k: pytest.fail("no search for small talk"))
     body = ask(client, users[0], "hello, how are you? what's your name?", conversation_id=chat(users[0]))
     assert "I'm doing well" in body["answer"] and "I'm KnowledgeOS" in body["answer"] and calls == []
+
+
+# --- questions about the user ("who am i") ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("message", ["who am i", "Who am I?", "what is my name", "what's my name?", "whats my name",
+                                     "do you know me", "do you remember my name", "what do you know about me",
+                                     "tell me about myself", "hi, who am i"])
+def test_questions_about_the_user_are_recognised(message):
+    analysis = analyze_message(message)
+    assert "ask_me" in analysis.social and analysis.only_social is True
+
+
+@pytest.mark.parametrize("message", ["who am i supposed to contact for leave", "what is my name field called in the form",
+                                     "who am i talking to about the invoice"])
+def test_look_alike_questions_are_real_questions(message):
+    assert analyze_message(message).only_social is False
+
+
+def test_the_reply_tells_the_user_what_is_remembered():
+    analysis = analyze_message("who am i")
+    reply = social_reply(analysis, [], False, has_documents=False, known=["Name: Dishant", "Role: IT student"])
+    assert reply.startswith("You're Dishant. I also remember: Role: IT student.")
+    assert 'What I remember about you' in reply
+
+
+def test_the_reply_says_so_when_nothing_is_remembered():
+    reply = social_reply(analyze_message("what's my name"), [], False, has_documents=True, known=[])
+    assert reply.startswith("I don't know who you are yet") and "my name is" in reply
+
+
+def test_who_am_i_is_answered_from_memory_with_no_llm_call_in_any_chat(client, users, use_llm):
+    calls = []
+    use_llm(make_fake_llm(calls=calls))
+    ask(client, users[0], "hii myself dishant")                                              # the typo'd greeting still saves the name
+    assert memories(users[0]) == ["Name: Dishant"]
+
+    new_chat = ask(client, users[0], "who am i")                                             # a new chat
+    assert new_chat["answer"].startswith("You're Dishant.") and new_chat["abstained"] is False and new_chat["citations"] == []
+    with_docs = ask(client, users[0], "what is my name?", conversation_id=chat(users[0]))    # a chat that has documents
+    assert with_docs["answer"].startswith("You're Dishant.")
+    assert calls == []                                                                       # no retrieval, no model
+
+
+def test_who_am_i_without_memory_does_not_invent_a_name(client, users, use_llm):
+    use_llm(make_fake_llm(calls=[]))
+    body = ask(client, users[1], "who am i")
+    assert body["answer"].startswith("I don't know who you are yet") and memories(users[1]) == []
